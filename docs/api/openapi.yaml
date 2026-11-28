@@ -469,6 +469,41 @@ paths:
         "400":
           $ref: "#/components/responses/ApiError"
 
+  # ──────────────────────────── Embeddings ────────────────────────────────
+
+  /v1/embeddings:
+    post:
+      summary: Create embeddings
+      description: "Served by models with `backend: mlx-vlm-embedding`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, input]
+              properties:
+                model:
+                  type: string
+                  description: Model alias
+                input:
+                  oneOf:
+                    - type: string
+                    - type: array
+                      items:
+                        type: string
+                encoding_format:
+                  type: string
+                  enum: [float, base64]
+                  default: float
+      responses:
+        "200":
+          description: One embedding per input, in input order
+          content:
+            application/json:
+              schema:
+                type: object
+
   # ──────────────────────────── Audio: STT ────────────────────────────────
 
   /v1/audio/transcriptions:

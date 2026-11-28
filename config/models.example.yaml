@@ -332,6 +332,16 @@ models:
       repetition_penalty: 1.0
       max_tokens: 4096
 
+  # ── Embeddings ───────────────────────────────────────────────────────────
+  # Served on /v1/embeddings. Append new models at the end of your config if you
+  # rely on stable ports (they are assigned in list order).
+  #
+  # - name: qwen3-embedding
+  #   source: mlx-community/Qwen3-Embedding-4B-4bit-DWQ
+  #   backend: mlx-vlm-embedding
+  #   memory_gb: 4
+  #   lazy: true
+
   # ── Audio — TTS (Text-to-Speech) ─────────────────────────────────────────
   # Kokoro-82M: 54 voices, ~600 MB weights. Fast, high quality.
   # Install once: mlx install audio

@@ -392,6 +392,30 @@ class Omlx(Backend):
         body.pop("thinking_token_budget", None)
 
 
+class MlxVlmEmbedding(Backend):
+    """Embedding models via mlx_vlm.server's /v1/embeddings.
+
+    Deliberately not a MlxVlm subclass: `--model` would preload the checkpoint as
+    a chat model, so it is passed as `--embedding-model`, and neither the prompt
+    cache env vars nor the thinking transforms apply.
+    """
+
+    name = "mlx-vlm-embedding"
+    env = "main"
+    wrapper = "mlx_vlm_wrapper.py"
+    modalities = frozenset({"embedding"})
+
+    def build_args(self, model: "ModelConfig", port: int) -> list[str]:
+        wrapper = str(Path(__file__).parent / self.wrapper)
+        return [
+            self.python(), wrapper,
+            "--embedding-model", model.source,
+            "--port", str(port),
+            "--host", "127.0.0.1",
+            *model.extra_args,
+        ]
+
+
 class MlxAudio(Backend):
     """TTS / STT via mlx-audio (isolated venv)."""
 
@@ -450,5 +474,5 @@ class MfluxIdeogram(Backend):
 
 BACKENDS: dict[str, Backend] = {
     b.name: b
-    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram())
+    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram())
 }

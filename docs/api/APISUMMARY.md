@@ -42,6 +42,18 @@ curl -X POST http://localhost:6300/v1/chat/completions \
 
 **Video input** (mlx-vlm only, same gate as image input): Use `{"type":"video_url","video_url":{"url":"file:///path/to/clip.mp4"}}` content blocks. mlx-vlm decodes the video itself — native processors use it directly, others get up to 16 frames auto-sampled (2 fps default) and sent as images.
 
+## Embeddings (`backend: mlx-vlm-embedding`)
+
+```bash
+curl -X POST http://localhost:6300/v1/embeddings \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen3-embedding","input":["first text","second text"]}'
+```
+
+OpenAI-compatible response (`data[i].embedding`). `input` is a string or a list of strings;
+`encoding_format` is `float` (default) or `base64`. Inputs longer than the model's limit
+(at most 8192 tokens) are truncated.
+
 ## Text-to-Speech
 
 ```bash

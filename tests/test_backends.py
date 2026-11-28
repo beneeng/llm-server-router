@@ -21,7 +21,8 @@ from mlx_server.config import ModelConfig
 
 def test_registry_keys():
     assert set(BACKENDS) == {
-        "mlx-lm", "mlx-vlm", "mlx-vlm-dsv4", "mlx-vlm-zoo", "mtplx", "omlx", "mlx-audio", "mflux", "mflux2", "mflux-ideogram",
+        "mlx-lm", "mlx-vlm", "mlx-vlm-dsv4", "mlx-vlm-zoo", "mlx-vlm-embedding",
+        "mtplx", "omlx", "mlx-audio", "mflux", "mflux2", "mflux-ideogram",
     }
 
 
@@ -486,3 +487,40 @@ def test_mtplx_net_swap_patch_spares_compressor_moves_but_keeps_real_signatures(
     assert got["swap_from_compressor_2"] is False
     assert got["swap_and_compressor_grow"] is True
     assert got["swap_only_fast"] is True
+
+
+# ── mlx-vlm-embedding (mlx_vlm.server serving /v1/embeddings) ─────────────────
+
+
+def _embedding_model(**kw) -> ModelConfig:
+    return ModelConfig(name="e", source="repo/embed", backend="mlx-vlm-embedding", port=6301, **kw)
+
+
+def test_embedding_backend_preloads_as_embedding_model_not_as_chat_model():
+    args = _args_for(_embedding_model())
+    assert args[1].endswith("mlx_vlm_wrapper.py")
+    assert args[2:4] == ["--embedding-model", "repo/embed"]
+    assert "--model" not in args
+    assert args[args.index("--port") + 1] == "6301"
+    assert args[args.index("--host") + 1] == "127.0.0.1"
+    assert "--enable-thinking" not in args
+
+
+def test_embedding_backend_appends_extra_args():
+    assert _args_for(_embedding_model(extra_args=["--log-level", "DEBUG"]))[-2:] == ["--log-level", "DEBUG"]
+
+
+def test_embedding_backend_has_no_chat_cache_and_leaves_requests_alone():
+    model = _embedding_model()
+    backend = model.resolve_backend()
+    body = {"model": "repo/embed", "input": ["a", "b"]}
+    backend.transform_request(body, model)
+    assert body == {"model": "repo/embed", "input": ["a", "b"]}
+    assert backend.env_vars(model) == {}
+    assert backend.env == "main"
+
+
+def test_embedding_backend_is_not_a_text_or_vision_model():
+    model = _embedding_model()
+    assert model.modality == "embedding"
+    assert model.accepts_image_input is False

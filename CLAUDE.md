@@ -111,6 +111,7 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `mlx-vlm` | `mlx_vlm_wrapper.py` | `main` (tool venv) |
 | `mlx-vlm-dsv4` | `mlx_vlm_dsv4_wrapper.py` | `main` (tool venv) |
 | `mlx-vlm-zoo` | `mlx_vlm_zoo_wrapper.py` | `zoo` → `~/.local/share/mlx/venvs/zoo/` |
+| `mlx-vlm-embedding` | `mlx_vlm_wrapper.py` (started with `--embedding-model`) | `main` (tool venv) |
 | `mtplx` | none (`mtplx serve` is launched directly) | `mtplx` → `~/.local/share/mlx/venvs/mtplx/` |
 | `omlx` | none (`omlx serve` is launched directly) | `omlx` → `~/.local/share/mlx/venvs/omlx/` |
 | `mlx-audio` | `mlx_audio_wrapper.py` | `audio` → `~/.local/share/mlx/venvs/audio/` |

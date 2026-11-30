@@ -93,9 +93,13 @@ class Scheduler:
         if not self.store.is_running(job_id):
             self._settle(job_id)
 
-    def stop_all(self, timeout: float = 30.0) -> list[str]:
-        """Cancel every running job and wait for it. Queued jobs stay queued."""
-        running = [j.id for j in self._unfinished() if self.store.is_running(j.id)]
+    def stop_all(self, timeout: float = 30.0, model: str | None = None) -> list[str]:
+        """Cancel every running job (of `model`, if given) and wait for it.
+        Queued jobs stay queued."""
+        running = [
+            j.id for j in self._unfinished()
+            if self.store.is_running(j.id) and model in (None, j.request.model)
+        ]
         for job_id in running:
             self.store.request_cancel(job_id)
         deadline = time.monotonic() + timeout

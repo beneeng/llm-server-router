@@ -13,6 +13,7 @@ config rather than forwarding, so it works even when backends are offline.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import AsyncGenerator
@@ -50,6 +51,8 @@ from .manager import STATE_DIR
 from .memory import MemoryManager
 from .metrics_poller import poll_model, start_background_poller
 from .metrics_store import MetricsStore
+from .video import service as video_service
+from .video.reservations import job_reservations
 
 # Loaded once at startup; re-read the file on SIGHUP if you want hot reload.
 _cfg: ServerConfig | None = None
@@ -67,7 +70,10 @@ def _config() -> ServerConfig:
 def _memory_manager() -> MemoryManager:
     global _mem
     if _mem is None:
-        _mem = MemoryManager(_config())
+        _mem = MemoryManager(
+            _config(),
+            reservations=lambda: job_reservations(video_service.default_store()),
+        )
         # Last look at a backend's per-request metrics before it is evicted.
         _mem.before_stop = lambda name: poll_model(_config(), _metrics_store(), name)
     return _mem
@@ -92,11 +98,16 @@ def _count(model_name: str, error: bool = False) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    _memory_manager()  # create asyncio.Lock on the running event loop
+    mem = _memory_manager()  # create asyncio.Lock on the running event loop
     start_background_gc()  # hourly sweep of APC shards older than 48h
     if _config().dashboard_enabled:
         start_background_poller(_config(), _metrics_store())  # per-request speeds -> SQLite
+    # Runs video jobs. Cancelling it on shutdown leaves a running job alone.
+    video_loop = asyncio.create_task(
+        video_service.run_scheduler(video_service.default_scheduler(), mem)
+    )
     yield
+    video_loop.cancel()
 
 
 app = FastAPI(lifespan=lifespan)

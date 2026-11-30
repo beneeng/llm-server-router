@@ -24,6 +24,8 @@ from rich.table import Table
 
 from .backends import BACKENDS
 from .config import load_config, parse_listen_address
+from .video import service as video_service
+from .video.reservations import job_reservations
 from .manager import (
     ROUTER_NAME,
     ProcessStatus,
@@ -58,6 +60,14 @@ def _wait_for_port(port: int, timeout: float = 30.0) -> bool:
     return False
 
 
+def _cancel_jobs(model: Optional[str] = None) -> list[str]:
+    """Cancel running video jobs (queued ones stay queued for the next start)."""
+    stopped = video_service.default_scheduler().stop_all(model=model)
+    for job_id in stopped:
+        console.print(f"  cancelled video job [cyan]{job_id}[/cyan]")
+    return stopped
+
+
 # ── commands ───────────────────────────────────────────────────────────────────
 
 @app.command()
@@ -67,6 +77,8 @@ def start(
     wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait for ports to be ready"),
     listen: Optional[str] = typer.Option(None, "--listen", "-l",
         help="Bind to host[:port], e.g. 0.0.0.0 or 127.0.0.1:6300"),
+    force: bool = typer.Option(False, "--force",
+        help="Start model servers even though a video job holds memory"),
 ) -> None:
     """Start model servers and the router."""
     cfg = load_config()
@@ -99,6 +111,16 @@ def start(
         )
         raise typer.Exit(1)
     targets = [m for m in targets if not m.is_job]
+
+    # This path bypasses the router's memory manager, which protects running jobs.
+    jobs = job_reservations(video_service.default_store()) if targets else []
+    if jobs and not force:
+        held = ", ".join(f"{j.job_id} ({j.model}, {j.effective_gb:.0f} GB)" for j in jobs)
+        console.print(
+            f"[red]A video job holds memory: {held}. Starting a model now can push the Mac "
+            "into swap. Wait, cancel the job, or repeat with --force.[/red]"
+        )
+        raise typer.Exit(1)
 
     for m in targets:
         pid = start_model(m)
@@ -139,14 +161,19 @@ def stop(
         # Stop router first so it stops accepting traffic
         if stop_process(ROUTER_NAME):
             console.print(f"  stopped [cyan]{ROUTER_NAME}[/cyan]")
+        _cancel_jobs()
         for m in cfg.models:
             if stop_process(m.name):
                 console.print(f"  stopped [cyan]{m.name}[/cyan]")
     else:
-        if cfg.model_by_name(model) is None:
+        target = cfg.model_by_name(model)
+        if target is None:
             console.print(f"[red]Unknown model: {model}[/red]")
             raise typer.Exit(1)
-        if stop_process(model):
+        if target.is_job:
+            if not _cancel_jobs(model):
+                console.print(f"  [yellow]{model} has no running job[/yellow]")
+        elif stop_process(model):
             console.print(f"  stopped [cyan]{model}[/cyan]")
         else:
             console.print(f"  [yellow]{model} was not running[/yellow]")
@@ -214,6 +241,7 @@ def memory_cmd() -> None:
     table.add_column("RSS (GB)", justify="right")
     table.add_column("Protected")
 
+    jobs = job_reservations(video_service.default_store())
     total_gb = 0.0
     for m in cfg.models:
         pid = pids.get(m.name)
@@ -225,6 +253,9 @@ def memory_cmd() -> None:
                 total_gb += rss_gb
             except psutil.NoSuchProcess:
                 alive = False
+        for job in (j for j in jobs if j.model == m.name):
+            alive, rss_gb = True, job.footprint_gb * 1024**3 / 1e9
+            total_gb += rss_gb
         table.add_row(
             m.name,
             "[green]running[/green]" if alive else "[red]stopped[/red]",

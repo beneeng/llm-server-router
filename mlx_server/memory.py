@@ -7,6 +7,7 @@ import logging
 import sys
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Callable
 
 import psutil
@@ -17,6 +18,28 @@ from .manager import _is_alive, _load_pids, _port_bound, start_model, stop_proce
 log = logging.getLogger(__name__)
 
 _STARTUP_GRACE_SECONDS = 60.0
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """Memory held by a running video job (see mlx_server/video/reservations.py).
+
+    A job grows into its grant over minutes, so the grant counts from the start:
+    whatever it has not allocated yet is not available to anyone else.
+    """
+
+    job_id: str
+    model: str
+    granted_gb: float
+    footprint_gb: float
+
+    @property
+    def effective_gb(self) -> float:
+        return max(self.granted_gb, self.footprint_gb)
+
+    @property
+    def unclaimed_gb(self) -> float:
+        return max(self.granted_gb - self.footprint_gb, 0.0)
 
 
 def _proc_rss_bytes(pid: int) -> int:
@@ -62,8 +85,15 @@ def _total_model_rss_gb(cfg: ServerConfig) -> float:
 
 
 class MemoryManager:
-    def __init__(self, cfg: ServerConfig) -> None:
+    def __init__(
+        self,
+        cfg: ServerConfig,
+        reservations: Callable[[], list[Reservation]] = lambda: [],
+    ) -> None:
         self._cfg = cfg
+        # Video jobs holding memory. They are never evicted: every decision
+        # below has to fit around them.
+        self._reservations = reservations
         self._lru: OrderedDict[str, float] = OrderedDict()
         self._started_at: dict[str, float] = {}
         self._lock = asyncio.Lock()
@@ -88,12 +118,21 @@ class MemoryManager:
             # means we only evict based on current usage, not projected).
             projected_gb = 0.0 if already_running else (model_cfg.memory_gb or 0.0)
 
+            jobs = self._reservations()
+
             # Evict BEFORE starting the model.  Previously this ran after
             # _ensure_running, which meant the new model was already mid-load
             # (and had claimed its RAM) before eviction fired.
             if model_cfg.may_evict:
                 await self._enforce_memory_cap(model_name, projected_additional_gb=projected_gb)
-            elif not already_running:
+
+            # Eviction gives up quietly when nothing is left to stop. A running
+            # video job cannot be stopped, so check explicitly that the model
+            # fits next to it.
+            if jobs and not already_running:
+                await self._require_room_next_to_jobs(model_name, projected_gb)
+
+            if not model_cfg.may_evict and not already_running:
                 await self._require_room_under_cap(model_name, projected_gb)
 
             # Check free-memory floor BEFORE starting.  This is the last line of
@@ -102,6 +141,7 @@ class MemoryManager:
             if not already_running:
                 loop = asyncio.get_running_loop()
                 available = await loop.run_in_executor(None, _available_memory_gb)
+                available -= sum(j.unclaimed_gb for j in self._reservations())
                 needed = projected_gb or 0.0
                 if available - needed < self._cfg.min_free_memory_gb:
                     raise RuntimeError(
@@ -127,12 +167,75 @@ class MemoryManager:
             return
         loop = asyncio.get_running_loop()
         total_gb = await loop.run_in_executor(None, _total_model_rss_gb, self._cfg)
+        total_gb += sum(j.effective_gb for j in self._reservations())
         if total_gb + projected_gb > cap:
             raise RuntimeError(
                 f"Not enough room to start '{name}': {total_gb:.1f} GB used by models, "
                 f"need {projected_gb:.1f} GB, cap is {cap:.1f} GB. The model has "
                 "may_evict: false, so no other model is stopped for it."
             )
+
+    async def _usage(self) -> tuple[float, float]:
+        """(GB used by models and jobs, GB really still available)."""
+        loop = asyncio.get_running_loop()
+        total_gb = await loop.run_in_executor(None, _total_model_rss_gb, self._cfg)
+        available_gb = await loop.run_in_executor(None, _available_memory_gb)
+        jobs = self._reservations()
+        return (
+            total_gb + sum(j.effective_gb for j in jobs),
+            available_gb - sum(j.unclaimed_gb for j in jobs),
+        )
+
+    def _fits(self, total_gb: float, available_gb: float, additional_gb: float) -> bool:
+        cap = self._cfg.max_total_memory_gb
+        if cap is not None and total_gb + additional_gb > cap:
+            return False
+        floor = self._cfg.min_free_memory_gb
+        return floor <= 0 or available_gb - additional_gb >= floor
+
+    async def _require_room_next_to_jobs(self, name: str, projected_gb: float) -> None:
+        total_gb, available_gb = await self._usage()
+        if self._fits(total_gb, available_gb, projected_gb):
+            return
+        held = ", ".join(
+            f"video job {j.job_id} ({j.model}) holding {j.effective_gb:.0f} GB"
+            for j in self._reservations()
+        )
+        raise RuntimeError(
+            f"Not enough memory to start '{name}' ({projected_gb:.0f} GB) next to a running "
+            f"{held}. Wait for it to finish or cancel it (DELETE /v1/videos/<id>)."
+        )
+
+    async def try_reserve(self, gb: float, grant: Callable[[float], None]) -> bool:
+        """Make room for a video job and call `grant(gb)` if it now fits.
+
+        Only idle, unprotected models past their startup grace are stopped. A
+        busy one is never interrupted for a job: the caller asks again later.
+        """
+        async with self._lock:
+            while True:
+                total_gb, available_gb = await self._usage()
+                if self._fits(total_gb, available_gb, gb):
+                    grant(gb)
+                    return True
+                victim = self._pick_lru_victim(skip="")
+                if victim is None:
+                    return False
+                log.info("Evicting '%s' to make room for a video job (%.0f GB)", victim, gb)
+                await self._stop_victim(victim)
+
+    async def _stop_victim(self, victim: str) -> None:
+        loop = asyncio.get_running_loop()
+        if self.before_stop is not None:
+            try:
+                await loop.run_in_executor(None, self.before_stop, victim)
+            except Exception:
+                log.exception("before_stop hook failed for '%s'", victim)
+        await loop.run_in_executor(None, stop_process, victim)
+        self._lru.pop(victim, None)
+        self._started_at.pop(victim, None)
+        self._inflight.pop(victim, None)
+        self._idle_events.pop(victim, None)
 
     def _touch(self, name: str) -> None:
         self._lru[name] = time.monotonic()
@@ -186,10 +289,8 @@ class MemoryManager:
         if no_cap and no_floor:
             return
 
-        loop = asyncio.get_running_loop()
         while True:
-            total_gb = await loop.run_in_executor(None, _total_model_rss_gb, self._cfg)
-            available_gb = await loop.run_in_executor(None, _available_memory_gb)
+            total_gb, available_gb = await self._usage()
 
             over_cap = (
                 self._cfg.max_total_memory_gb is not None
@@ -259,16 +360,7 @@ class MemoryManager:
                 available_gb,
                 f"{self._cfg.max_total_memory_gb:.1f} GB" if self._cfg.max_total_memory_gb else "none",
             )
-            if self.before_stop is not None:
-                try:
-                    await loop.run_in_executor(None, self.before_stop, victim)
-                except Exception:
-                    log.exception("before_stop hook failed for '%s'", victim)
-            await loop.run_in_executor(None, stop_process, victim)
-            self._lru.pop(victim, None)
-            self._started_at.pop(victim, None)
-            self._inflight.pop(victim, None)
-            self._idle_events.pop(victim, None)
+            await self._stop_victim(victim)
 
     def _pick_lru_victim(self, skip: str, busy_ok: bool = False) -> str | None:
         pids = _load_pids()
@@ -297,6 +389,9 @@ class MemoryManager:
         pids = _load_pids()
         rows = []
         total_bytes = 0
+        job_gb: dict[str, float] = {}
+        for job in self._reservations():
+            job_gb[job.model] = job_gb.get(job.model, 0.0) + job.footprint_gb
         for model in self._cfg.models:
             pid = pids.get(model.name)
             alive = bool(pid and _is_alive(pid))
@@ -308,6 +403,9 @@ class MemoryManager:
                     total_bytes += rss_bytes
                 except psutil.NoSuchProcess:
                     alive = False
+            if model.name in job_gb:  # a video model "runs" while a job does
+                alive, rss_gb = True, job_gb[model.name]
+                total_bytes += int(rss_gb * 1024 ** 3)
             rows.append({
                 "name": model.name,
                 "pid": pid,

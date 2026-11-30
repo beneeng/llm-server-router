@@ -43,19 +43,28 @@ def touch() -> None:
             _thread.start()
 
 
+def hold(pid: int) -> subprocess.Popen | None:
+    """Keep the Mac awake for as long as process `pid` lives.
+
+    -w <pid>: caffeinate exits on its own once that process is gone, for any
+    reason (clean exit, crash, SIGKILL). Without it, a hard kill (e.g.
+    manager.py's SIGTERM->SIGKILL escalation) skips atexit and orphans
+    caffeinate, which then asserts forever.
+    """
+    try:
+        return subprocess.Popen(["caffeinate", "-d", "-i", "-w", str(pid)])
+    except FileNotFoundError:
+        logger.warning("keepawake: `caffeinate` binary not found; skipping")
+        return None
+
+
 def _start_assertion() -> None:
     global _proc
     if _proc is not None and _proc.poll() is None:
         return
-    try:
-        # -w <pid>: caffeinate exits on its own once this process is gone, for
-        # any reason (clean exit, crash, SIGKILL). Without it, a hard kill of
-        # the router (e.g. manager.py's SIGTERM->SIGKILL escalation) skips
-        # atexit and orphans caffeinate, which then asserts forever.
-        _proc = subprocess.Popen(["caffeinate", "-d", "-i", "-w", str(os.getpid())])
+    _proc = hold(os.getpid())
+    if _proc is not None:
         logger.info("keepawake: caffeinate started (pid %d)", _proc.pid)
-    except FileNotFoundError:
-        logger.warning("keepawake: `caffeinate` binary not found; skipping")
 
 
 def _stop_assertion() -> None:

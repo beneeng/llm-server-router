@@ -185,6 +185,16 @@ Job: `status` = `queued` → `in_progress` → `completed` | `failed`; `stage` s
 One job runs at a time. The first job of a model installs its engine env and downloads its weights, which can take
 hours. Finished jobs are deleted after `video_ttl_hours` (default 168).
 
+**3D scene to video:** `scripts/previz_to_video.py` renders a Blender scene (clay + depth pass,
+`tools/blender/render_passes.py`), restyles the first frame through `/v1/images/edits` (`edit_mode: true`) and submits
+a `control` job:
+
+```bash
+~/.local/share/uv/tools/mlx-server/bin/python scripts/previz_to_video.py --blend scene.blend \
+  --model ltx-2.5 --style-prompt "how it should look" --prompt "what happens" --out renders/shot
+# --control depth works with wan-vace-1.3b too; --demo renders a built-in scene
+```
+
 A running job reserves the model's `memory_gb`: it evicts idle LLMs to fit, never interrupts a busy or protected one,
 and while it runs, requests for models that do not fit next to it get 503.
 

@@ -1,9 +1,12 @@
 """The /v1/videos endpoints, through the real router app."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import time
+import types
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -443,3 +446,44 @@ def test_submit_to_download_through_the_running_router(client, media, monkeypatc
         assert (body["size"], body["progress"]) == ("64x48", 100)
         video = client.get(f"/v1/videos/{job_id}/content").content
     assert video[4:8] == b"ftyp"
+
+
+def test_previz_script_against_the_real_api(client, cfg, store, tmp_path, monkeypatch):
+    """The workflow script and the API agree on capabilities, fields and files.
+    Only Blender is faked (it writes real media)."""
+    spec = importlib.util.spec_from_file_location(
+        "previz_to_video", Path(__file__).resolve().parents[2] / "scripts" / "previz_to_video.py"
+    )
+    previz = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(previz)
+    monkeypatch.setattr(previz, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr(service, "LOOP_SECONDS", 0.05)
+
+    def blender(command, **kwargs):
+        out = Path(command[command.index("--out") + 1])
+        frames = command[command.index("--frames") + 1]
+        for name in ("clay.mp4", "depth.mp4"):
+            _ffmpeg("-f", "lavfi", "-i", "testsrc=size=64x48:rate=8", "-frames:v", frames,
+                    "-pix_fmt", "yuv420p", str(out / name))
+        _ffmpeg("-f", "lavfi", "-i", "testsrc=size=64x48", "-frames:v", "1",
+                str(out / "first_frame.png"))
+
+    # Replace the script's own view of subprocess only: the helpers here and the
+    # API still need the real one.
+    monkeypatch.setattr(previz, "subprocess", types.SimpleNamespace(run=blender))
+    frame = tmp_path / "start.png"
+    Image.new("RGB", (64, 48), "blue").save(frame)
+
+    with client:
+        code = previz.main([
+            "--model", "vid", "--prompt", "a fox", "--demo", "--blender", "/x/blender",
+            "--control", "depth", "--first-frame", str(frame), "--seconds", "2",
+            "--out", str(tmp_path / "out"),
+        ], client=client)
+
+    assert code == 0
+    [job] = store.list()
+    assert (job.request.mode, job.request.control_type) == ("control", "depth")
+    assert job.request.num_frames == 17
+    assert job.request.inputs.first_frame and job.request.inputs.control_video
+    assert (tmp_path / "out" / "video.mp4").read_bytes()[4:8] == b"ftyp"

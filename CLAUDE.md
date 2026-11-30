@@ -261,6 +261,12 @@ cwd (relative `h3_shaders.metal`). Reference modes need `FL2VA/` and `Ref2VA/` (
 cache, and the disk preflight counts them once). **The model licence excludes the EU, UK, South Korea and the USA,
 outputs included - the entry stays commented out in the example config; do not enable it unasked.**
 
+**3D to video** - `tools/blender/render_passes.py` (runs in Blender or any Python with `bpy`) writes clay and depth
+passes; `scripts/previz_to_video.py` chains it with `/v1/images/edits` and `/v1/videos`. Depth defaults to inverse
+depth over the range the camera actually sees (ray cast), which resembles monocular depth estimators; that this suits
+the control LoRAs better is an assumption, not measured. Render tests are opt-in:
+`MLX_BPY_PYTHON=<python with bpy> pytest tests/video/test_render_passes.py` (or `MLX_BLENDER=<binary>`).
+
 ## API specification — keep in sync
 
 `docs/api/openapi.yaml` is the authoritative API specification.  `docs/api/APISUMMARY.md`

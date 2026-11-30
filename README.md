@@ -1,6 +1,6 @@
 # local-llm
 
-Personal MLX serving stack for Apple Silicon. Runs LLM, image generation, and audio (TTS/STT) models as isolated subprocesses behind a single OpenAI-compatible router on port 6300, with on-demand lazy loading and LRU memory eviction.
+Personal MLX serving stack for Apple Silicon. Runs LLM, image generation, and audio (TTS/STT) models as isolated subprocesses behind a single OpenAI-compatible router on port 6300, with on-demand lazy loading and LRU memory eviction. Video generation runs as asynchronous jobs behind the same router.
 
 ## Architecture
 
@@ -63,6 +63,7 @@ mlx install audio             # pre-warm the audio backend venv (mlx-audio)
 mlx install image             # pre-warm the image backend venv (mflux)
 mlx install mtplx             # pre-warm the MTPLX backend venv (mtplx); re-run after a version bump
 mlx install omlx              # pre-warm the oMLX backend venv (builds Metal kernels, needs the Metal Toolchain)
+mlx install ltx               # pre-warm a video engine env: ltx, mlxgen, bernini, h3 (h3 builds from source)
 mlx install --all             # pre-warm every optional backend venv
 ```
 
@@ -98,6 +99,31 @@ import sys, json, base64
 d = json.load(sys.stdin)['data'][0]
 open('out.png','wb').write(base64.b64decode(d['b64_json']))"
 ```
+
+## Video
+
+`/v1/videos` follows the shape of the OpenAI Videos API. Video models are jobs, not servers: one runs at a time, the
+first one installs its engine and downloads its weights (tens of GB), and while it runs it reserves its `memory_gb`.
+Details: [`docs/api/APISUMMARY.md`](docs/api/APISUMMARY.md); model entries: `config/models.example.yaml`.
+
+| Model | Good for | Download | Licence |
+|---|---|---|---|
+| LTX-2.5 | start/end image, retake, extend, control from a 3D render, audio | ~45 GB (+30 GB for `quality=high`) | free below USD 10M revenue, gated |
+| Wan 2.2 A14B | start/end image, video-to-video, large LoRA ecosystem | ~42 GB per variant | Apache 2.0 |
+| Wan VACE 1.3B | depth/pose/canny control, references, masked edits | ~19 GB | Apache 2.0 |
+| Bernini-R 1.3B / 14B | editing a video by instruction | ~17 GB / ~29 GB | Apache 2.0 |
+| MiniMax-H3 (disabled) | start/end image, references, audio | ~144 GB (+66 GB) | **excludes EU, UK, South Korea, USA** |
+
+```bash
+curl -X POST http://localhost:6300/v1/videos \
+  -F model=ltx-2.5 -F prompt="the camera circles the lighthouse" \
+  -F input_reference=@start.png -F last_frame=@end.png
+curl http://localhost:6300/v1/videos/video_ID                       # poll
+curl http://localhost:6300/v1/videos/video_ID/content -o out.mp4    # download
+```
+
+LTX weights and most of its LoRAs are gated: accept the licences on Hugging Face and run `hf auth login` once.
+From a Blender scene to a clip: `scripts/previz_to_video.py --help`. Requires `ffmpeg`.
 
 ## Config reference
 
@@ -187,7 +213,13 @@ mlx memory   # live RSS per model, cap/floor status, macOS memory pressure
 
 The package lists come from each `Backend` in `mlx_server/backends.py`. The wrapper scripts (`mlx_audio_wrapper.py`, `mflux_wrapper.py`) run under the isolated venv's Python and share boilerplate via `_wrapper_base.py`; the main router and all LLM backends continue using the tool venv.
 
-### Adding a new modality (e.g. video)
+Video engines get their own envs the same way (`ltx`, `mlxgen`, `bernini`, `h3`), but count as ready only once a
+stamp matching their pins is written.
+
+### Adding a new server modality
+
+For engines that run one process per request instead of a server, subclass `JobBackend` (see
+`mlx_server/video/engines/`). For a server:
 
 1. Add a `Backend` subclass to `mlx_server/backends.py` (its `env`, `packages`, `wrapper`, `modalities`) and register it in `BACKENDS`.
 2. Write the wrapper script (use `_wrapper_base.py` for the FastAPI/uvicorn boilerplate).

@@ -27,6 +27,7 @@ from .config import load_config, parse_listen_address
 from .manager import (
     ROUTER_NAME,
     ProcessStatus,
+    env_lock,
     provision_env,
     start_model,
     start_router,
@@ -92,6 +93,12 @@ def start(
     if model and not targets:
         console.print(f"[red]Unknown model: {model}[/red]")
         raise typer.Exit(1)
+    if model and targets[0].is_job:
+        console.print(
+            f"[red]{model} is a video model without a server; submit jobs to POST /v1/videos.[/red]"
+        )
+        raise typer.Exit(1)
+    targets = [m for m in targets if not m.is_job]
 
     for m in targets:
         pid = start_model(m)
@@ -326,7 +333,12 @@ def install_backend(
 
     for name in targets:
         console.print(f"Installing backend env [cyan]{name}[/cyan]: {' '.join(envs[name])}")
-        provision_env(name, envs[name])
+        job = next((b for b in BACKENDS.values() if b.env == name and b.kind == "job"), None)
+        with env_lock(name):
+            if job is not None:
+                job.provision()  # also writes the pin stamp
+            else:
+                provision_env(name, envs[name])
         console.print(f"[green]✓[/green] {name} ready.")
 
 
@@ -357,7 +369,7 @@ def list_models() -> None:
             m.backend,
             m.modality,
             m.source,
-            str(m.port),
+            str(m.port) if m.port else "—",
             "✓" if m.lazy else "",
             defaults_str,
         )

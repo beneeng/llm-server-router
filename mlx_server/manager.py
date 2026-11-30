@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
@@ -8,7 +9,8 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
@@ -85,16 +87,26 @@ def provision_env(env: str, packages: Sequence[str], log_fh: IO[str] | None = No
     _say(f"[mlx] backend env '{env}' ready")
 
 
+@contextmanager
+def env_lock(env: str) -> Iterator[None]:
+    """Serialize installs into one env across processes (router, CLI, job runner)."""
+    VENV_DIR.mkdir(parents=True, exist_ok=True)
+    with (VENV_DIR / f".{env}.lock").open("w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def ensure_backend_env(backend: "Backend", log_fh: IO[str] | None = None) -> None:
     """Auto-provision an isolated backend venv on first use (no-op for env=='main')."""
-    if backend.env == "main":
+    if backend.env == "main" or backend.is_provisioned():
         return
-    if (VENV_DIR / backend.env / "bin" / "python3").exists():
-        return
-    if log_fh is not None:
-        log_fh.write(f"[mlx] backend env '{backend.env}' missing — provisioning...\n")
-        log_fh.flush()
-    provision_env(backend.env, backend.packages, log_fh=log_fh)
+    with env_lock(backend.env):
+        if backend.is_provisioned():  # another process finished while we waited
+            return
+        if log_fh is not None:
+            log_fh.write(f"[mlx] backend env '{backend.env}' not ready — provisioning...\n")
+            log_fh.flush()
+        backend.provision(log_fh)
 
 
 PID_FILE = STATE_DIR / "pids.json"
@@ -152,6 +164,8 @@ def _log_path(name: str) -> Path:
 
 def start_model(model: ModelConfig) -> int:
     """Start an mlx_lm.server process for the model. Returns the PID."""
+    if model.is_job:
+        model.server_args()  # raises with the explanation
     _ensure_dirs()
     pids = _load_pids()
 
@@ -269,6 +283,8 @@ def status_all(cfg: ServerConfig) -> list[ProcessStatus]:
     results: list[ProcessStatus] = []
 
     for model in cfg.models:
+        if model.is_job:
+            continue
         pid = pids.get(model.name)
         results.append(ProcessStatus(
             name=model.name,

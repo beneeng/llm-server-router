@@ -8,6 +8,7 @@ import yaml
 from pydantic import BaseModel, field_validator, model_validator
 
 from .backends import BACKENDS
+from .video.config import VideoConfig
 
 if TYPE_CHECKING:
     from .backends import Backend
@@ -79,7 +80,10 @@ class ModelConfig(BaseModel):
     # budgeting: we clear this much room BEFORE starting the model. Set conservatively
     # (i.e. larger than actual weights) to account for KV-cache pre-allocation.
     memory_gb: float | None = None
-    # Assigned at load time by ServerConfig
+    # Settings of a video (job backend) model. Required for those, forbidden for
+    # server models.
+    video: VideoConfig | None = None
+    # Assigned at load time by ServerConfig; stays 0 for job models.
     port: int = 0
 
     @field_validator("source")
@@ -96,6 +100,37 @@ class ModelConfig(BaseModel):
                 f"Valid backends: {sorted(BACKENDS)}"
             )
         return self
+
+    @model_validator(mode="after")
+    def _check_video(self) -> "ModelConfig":
+        backend = BACKENDS[self.backend]
+        if backend.kind != "job":
+            if self.video is not None:
+                raise ValueError(
+                    f"Model {self.name!r}: a `video:` block is only valid for video backends"
+                )
+            return self
+        if self.video is None:
+            raise ValueError(f"Model {self.name!r}: backend {self.backend!r} needs a `video:` block")
+        if self.memory_gb is None:
+            raise ValueError(
+                f"Model {self.name!r}: video models need `memory_gb` to reserve memory for a job"
+            )
+        if self.video.family not in backend.families:
+            raise ValueError(
+                f"Model {self.name!r}: unknown family {self.video.family!r} for backend "
+                f"{self.backend!r}. Valid: {sorted(backend.families)}"
+            )
+        if self.extra_args or self.defaults.as_request_fields():
+            raise ValueError(
+                f"Model {self.name!r}: `extra_args` and `defaults` apply to servers; "
+                "configure video models in the `video:` block"
+            )
+        return self
+
+    @property
+    def is_job(self) -> bool:
+        return self.resolve_backend().kind == "job"
 
     def resolve_backend(self) -> "Backend":
         return BACKENDS[self.backend]
@@ -141,7 +176,9 @@ class ServerConfig(BaseModel):
 
     @model_validator(mode="after")
     def assign_ports(self) -> "ServerConfig":
-        for i, model in enumerate(self.models):
+        # Job models have no server; skipping them keeps adding one from shifting
+        # the ports of the server models listed after it.
+        for i, model in enumerate(m for m in self.models if not m.is_job):
             if model.port == 0:
                 model.port = self.base_port + i
         return self

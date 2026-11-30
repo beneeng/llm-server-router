@@ -14,8 +14,11 @@ new modality is a new `Backend` subclass + a wrapper file — no central dispatc
 to edit. `config.py`, `manager.py`, `cli.py`, and `router.py` all read from
 `BACKENDS` rather than branching on modality themselves.
 
-This module imports `_bin`/`_backend_python` from `manager` lazily (inside
-`python()`) to avoid an import cycle (config → backends → manager → config).
+Engines that run one process per request instead of a server (video) subclass
+`JobBackend`; both base classes live in backend_base.py.
+
+`manager` is imported lazily inside methods to avoid an import cycle
+(config → backends → manager → config).
 """
 from __future__ import annotations
 
@@ -23,74 +26,10 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .backend_base import Backend, JobBackend
+
 if TYPE_CHECKING:
     from .config import ModelConfig
-
-
-class Backend:
-    """Base serving engine. Subclasses set the class attrs and override hooks."""
-
-    name: str = ""
-    # "main" → the tool venv (installed by `uv tool install`). Otherwise the name
-    # of an isolated venv under ~/.local/share/mlx/venvs/<env>/, created on demand
-    # or via `mlx install <env>`. The same string is the `mlx install` target.
-    env: str = "main"
-    # pip packages installed into the isolated env. Empty when env == "main".
-    packages: tuple[str, ...] = ()
-    # Extra environment for the pip install of `packages` (e.g. a build-time flag).
-    build_env: dict[str, str] = {}
-    # Wrapper script filename, resolved relative to this package directory.
-    wrapper: str = ""
-    # Output modalities this engine produces.
-    modalities: frozenset[str] = frozenset()
-    # True if the engine accepts image_url content blocks as input.
-    accepts_image_input: bool = False
-    # Path of the backend's own per-request metrics endpoint (polled by
-    # metrics_poller), or None when it has none.
-    metrics_path: str | None = None
-
-    def metrics_envelope(self, raw: dict) -> dict:
-        """Translate one raw metrics record into the store's envelope keys."""
-        return raw
-
-    def python(self) -> str:
-        """The interpreter that runs this backend's wrapper."""
-        from .manager import _backend_python, _bin
-
-        if self.env == "main":
-            return _bin("python3")
-        return _backend_python(self.env)
-
-    def extra_flags(self, model: "ModelConfig") -> list[str]:
-        """Per-model CLI flags appended after --host (before model.extra_args)."""
-        return []
-
-    def env_vars(self, model: "ModelConfig") -> dict[str, str]:
-        """Per-model env vars merged into the subprocess environment."""
-        return {}
-
-    def build_args(self, model: "ModelConfig", port: int) -> list[str]:
-        wrapper = str(Path(__file__).parent / self.wrapper)
-        return [
-            self.python(), wrapper,
-            "--model", model.source,
-            "--port", str(port),
-            "--host", "127.0.0.1",
-            *self.extra_flags(model),
-            *model.extra_args,
-        ]
-
-    def transform_request(self, body: dict, model: "ModelConfig") -> None:
-        """Rewrite the request body in place for backend-specific quirks.
-
-        Default: no-op. Generic default-injection and alias rewriting happen in
-        the router before this is called.
-        """
-        return None
-
-    def primary_modality(self) -> str:
-        """A stable single label for display (e.g. the `mlx models` table)."""
-        return sorted(self.modalities)[0] if self.modalities else "text"
 
 
 class MlxLm(Backend):

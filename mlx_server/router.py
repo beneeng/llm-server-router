@@ -163,6 +163,15 @@ async def proxy(path: str, request: Request) -> Response:
             },
         )
 
+    if model_cfg.is_job:
+        return JSONResponse(
+            status_code=400,
+            content={"error": {
+                "message": f"Model '{model_name}' generates video; submit jobs to POST /v1/videos.",
+                "type": "invalid_request_error",
+            }},
+        )
+
     # --- on-demand start + LRU eviction ---
     try:
         await _memory_manager().ensure_model_ready(model_name)

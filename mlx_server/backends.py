@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .backend_base import Backend, JobBackend
+from .video.engines.mlxgen import MlxGen
 
 if TYPE_CHECKING:
     from .config import ModelConfig
@@ -415,5 +416,5 @@ class MfluxIdeogram(Backend):
 
 BACKENDS: dict[str, Backend] = {
     b.name: b
-    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram())
+    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), MlxGen())
 }

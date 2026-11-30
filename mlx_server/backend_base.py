@@ -122,6 +122,25 @@ class JobBackend(Backend):
         """Modes, inputs and limits of this model."""
         raise NotImplementedError
 
+    def validate(self, model: "ModelConfig") -> None:
+        """Reject a `video:` block this engine cannot honour, at config load.
+        Raises ValueError. Engines extend it with their own rules."""
+        from .video import loras
+        from .video.request import check_extra_params
+
+        caps = self.capabilities(model)
+        video = model.video
+        for lora in video.loras.values():
+            for ref in lora.files():
+                loras.parse_ref(ref)
+        supported = caps.fields.union(*(mode.fields for mode in caps.modes.values()))
+        for name in ("negative_prompt", "guidance_scale", "num_inference_steps", "strength"):
+            if getattr(video.defaults, name) is not None and name not in supported:
+                raise ValueError(f"default {name!r} is not supported by this model")
+        check_extra_params(caps, video.defaults.extra_params)
+        if (video.default_loras or video.control_loras) and "loras" not in supported:
+            raise ValueError("this model does not support LoRAs")
+
     def downloads(self, model: "ModelConfig", request: "JobRequest") -> "list[Download]":
         """Everything that must be on disk before this job can run."""
         return []

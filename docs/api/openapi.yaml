@@ -695,7 +695,10 @@ paths:
         the job before it starts; disk space and repository access are checked
         already at submit.  Nothing is ignored silently: a field or input the
         model cannot honour is a 400.  Which modes, inputs, sizes and LoRAs a
-        model supports is listed by `GET /v1/videos/capabilities`.
+        model supports is listed by `GET /v1/videos/capabilities`.  Videos that
+        drive the clip (source or control, depending on the model) must be at
+        least as long as it: without seconds/num_frames the clip is shortened to
+        fit, an explicit longer one is a 400.
 
         Send media as multipart file parts (file paths and URLs are not
         accepted).  The media type is detected from the content: png, jpeg or
@@ -1069,6 +1072,8 @@ components:
         control_types: {type: array, items: {type: string}}
         size_multiple: {type: integer}
         max_pixels: {type: integer}
+        max_references: {type: integer, description: Most input_references accepted}
+        video_mask: {type: boolean, description: false if mask_reference must be a still image}
         default_size: {type: string}
         default_seconds: {type: number}
         default_fps: {type: number}
@@ -1087,7 +1092,11 @@ components:
         default_loras: {type: array, items: {type: string}}
         extra_params:
           type: object
-          additionalProperties: {type: string}
+          description: "Per key: a type name, or the list of allowed strings"
+          additionalProperties:
+            oneOf:
+              - {type: string}
+              - {type: array, items: {type: string}}
 
     # ─────────────── Chat / Text ───────────────
     ChatCompletionRequest:

@@ -39,6 +39,7 @@ BASIC = Capabilities(
     frame_step=8,
     max_frames=241,
     extra_params={"behavior": str},
+    covering_inputs={"source_video"},
 )
 OTHER = Capabilities(
     modes={"t2v": ModeSpec()}, default_size="64x64", default_seconds=1.0, default_fps=24,

@@ -573,3 +573,75 @@ models:
       top_p: 1.0
       repetition_penalty: 1.0
       max_tokens: 16384
+
+  # ══ Video (POST /v1/videos, see docs/api/APISUMMARY.md) ═══════════════════
+  # Video models run as jobs, not servers. The first job of a backend installs
+  # its env, the first job of a model downloads its weights (tens of GB; submit
+  # fails with 507 if the disk cannot take them). `memory_gb` is reserved while
+  # a job runs. The values below are estimates until measured on this machine.
+  #
+  # LoRAs are addressed by name from the API. A file is a local path (/, ~, .)
+  # or org/repo:file.safetensors. Wan A14B has two experts: `high` + `low`.
+
+  # ── Wan 2.2 A14B image-to-video (start image, optional end image) ─────────
+  # ~42 GB download, Apache 2.0. mlx-gen's end-frame support is experimental.
+  # "fast" uses the lightx2v 4-step LoRA pair; the other runs the full 40
+  # steps (hours at 480p).
+  - name: wan-2.2-i2v-fast
+    source: AbstractFramework/wan2.2-i2v-a14b-diffusers-8bit
+    backend: mlxgen
+    memory_gb: 60
+    video:
+      family: wan-i2v
+      loras:
+        lightning:
+          high: "lightx2v/Wan2.2-Lightning:Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/high_noise_model.safetensors"
+          low: "lightx2v/Wan2.2-Lightning:Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/low_noise_model.safetensors"
+      default_loras: [lightning]
+      defaults:
+        num_inference_steps: 4
+        guidance_scale: 1.0
+        extra_params: {guidance_2: 1.0, flow_shift: 5.0}
+
+  - name: wan-2.2-i2v
+    source: AbstractFramework/wan2.2-i2v-a14b-diffusers-8bit
+    backend: mlxgen
+    memory_gb: 60
+    video:
+      family: wan-i2v
+
+  # ── Wan 2.2 A14B text-to-video and video-to-video (strength, still mask) ──
+  # ~42 GB download, Apache 2.0. With 4 steps, keep strength in 0.75-0.99.
+  - name: wan-2.2-v2v-fast
+    source: AbstractFramework/wan2.2-t2v-a14b-diffusers-8bit
+    backend: mlxgen
+    memory_gb: 60
+    video:
+      family: wan-t2v
+      loras:
+        lightning:
+          high: "lightx2v/Wan2.2-Lightning:Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/high_noise_model.safetensors"
+          low: "lightx2v/Wan2.2-Lightning:Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V1.1/low_noise_model.safetensors"
+      default_loras: [lightning]
+      defaults:
+        num_inference_steps: 4
+        guidance_scale: 1.0
+        extra_params: {guidance_2: 1.0, flow_shift: 5.0}
+
+  # ── Wan VACE 1.3B (depth/pose/canny control, reference images, masked edit)
+  # ~19 GB download, Apache 2.0. Small model: for trying the 3D-to-video flow.
+  - name: wan-vace-1.3b
+    source: Wan-AI/Wan2.1-VACE-1.3B-diffusers
+    backend: mlxgen
+    memory_gb: 36
+    video:
+      family: wan-vace
+
+  # ── Bernini-R 1.3B (edit a video by instruction, reference images) ────────
+  # ~17 GB download, Apache 2.0.
+  - name: bernini-r-1.3b
+    source: AbstractFramework/bernini-r-1.3B-diffusers-bf16
+    backend: mlxgen
+    memory_gb: 30
+    video:
+      family: bernini-1.3b

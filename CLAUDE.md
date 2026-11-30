@@ -124,6 +124,7 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `mlx-vlm-embedding` | `mlx_vlm_wrapper.py` (started with `--embedding-model`) | `main` (tool venv) |
 | `mtplx` | none (`mtplx serve` is launched directly) | `mtplx` → `~/.local/share/mlx/venvs/mtplx/` |
 | `omlx` | none (`omlx serve` is launched directly) | `omlx` → `~/.local/share/mlx/venvs/omlx/` |
+| `mlxgen` (video) | none (job: `mlxgen-generate-wan`) | `mlxgen` → `~/.local/share/mlx/venvs/mlxgen/` |
 | `mlx-audio` | `mlx_audio_wrapper.py` | `audio` → `~/.local/share/mlx/venvs/audio/` |
 | `mflux` | `mflux_wrapper.py` | `image` → `~/.local/share/mlx/venvs/image/` |
 | `mflux2` | `mflux2_wrapper.py` | `image` → `~/.local/share/mlx/venvs/image/` |
@@ -226,6 +227,15 @@ under `~/.local/share/mlx/videos/<id>/`; there is no database.
 - Requests are rejected, never silently adjusted (except snapping `seconds` to the frame grid). Add new engine
   abilities to its `Capabilities`; `video/request.py` does the validation.
 - Tests: `pytest tests/video` runs the real runner and scheduler against a fake engine (needs `ffmpeg`), no weights.
+- After an engine pin bump, run `mlx install <env>` and then
+  `MLX_VIDEO_ENVS=~/.local/share/mlx/venvs pytest tests/video/test_video_engine_envs.py`: it feeds our command lines to
+  the real engines without weights. It caught a mask-suffix bug that unit tests could not.
+
+**`mlxgen` (mlx-gen 0.40.4: Wan 2.2 A14B, VACE 1.3B, Bernini-R 1.3B)** - the engine files in `video/engines/` encode
+limits read from the pinned release: A14B LoRAs need a high/low pair; `wan-t2v` v2v forces the `unipc` solver and
+takes only a still mask; VACE without a mask runs in `repaint` mode, which is how depth/pose/canny control works
+(inferred from its preprocessing, not documented upstream, unverified with weights); Bernini takes no LoRAs and treats
+the size as a target for video input. `--model` is the repo id (mlx-gen scans the cached snapshots itself).
 
 ## API specification — keep in sync
 

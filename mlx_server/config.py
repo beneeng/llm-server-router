@@ -126,6 +126,10 @@ class ModelConfig(BaseModel):
                 f"Model {self.name!r}: `extra_args` and `defaults` apply to servers; "
                 "configure video models in the `video:` block"
             )
+        try:
+            backend.validate(self)
+        except ValueError as exc:
+            raise ValueError(f"Model {self.name!r}: {exc}") from exc
         return self
 
     @property

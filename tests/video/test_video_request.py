@@ -157,6 +157,35 @@ def test_json_numbers_are_accepted(model):
     assert build(model, seconds=2, seed=3)["num_frames"] == 17
 
 
+# ── source length ──────────────────────────────────────────────────────────
+
+def _v2v(model, duration, **fields):
+    fields.setdefault("prompt", "a fox")
+    return build_job_fields(
+        model, fields, {"source_video"}, durations={"source_video": duration}
+    )
+
+
+def test_default_length_shrinks_to_a_short_source(model):
+    model.video.defaults.seconds = 4
+    assert _v2v(model, 2.2)["num_frames"] == 17  # 2.2 s hold 18 frames at 8 fps
+
+
+def test_default_length_is_kept_for_a_long_source(model):
+    assert _v2v(model, 60)["num_frames"] == 9
+
+
+@pytest.mark.parametrize("fields", [{"seconds": 3}, {"num_frames": 25}])
+def test_explicit_length_beyond_the_source_is_rejected(model, fields):
+    with pytest.raises(InvalidRequest, match="source_video"):
+        _v2v(model, 2.2, **fields)
+
+
+def test_source_shorter_than_the_smallest_clip_is_rejected(model):
+    with pytest.raises(InvalidRequest, match="too short"):
+        _v2v(model, 0.0)
+
+
 # ── loras and extra params ─────────────────────────────────────────────────
 
 def test_requested_loras_are_added_to_the_defaults(model):

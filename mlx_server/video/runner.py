@@ -155,7 +155,11 @@ class Runner:
     def _download(self, log) -> None:
         """Fetch what is missing. Runs before memory is reserved: it can take
         hours and needs none."""
-        for download in self.backend.downloads(self.model, self.job.request):
+        try:
+            needed = self.backend.downloads(self.model, self.job.request)
+        except (ValueError, OSError) as exc:
+            raise JobFailed("download_failed", str(exc)) from exc
+        for download in needed:
             path = self.hub.cached(download)
             if path is None:
                 self._stage("downloading")

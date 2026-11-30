@@ -24,8 +24,10 @@ def _text(name: str) -> ModelConfig:
 
 # ── registry ────────────────────────────────────────────────────────────────
 
-def test_server_backends_are_not_job_backends():
-    assert {b.kind for b in BACKENDS.values()} == {"server"}
+def test_only_video_backends_are_job_backends():
+    jobs = {name for name, b in BACKENDS.items() if b.kind == "job"}
+    assert jobs == {"mlxgen"}
+    assert all(b.modalities == {"video"} for b in BACKENDS.values() if b.kind == "job")
 
 
 def test_job_model_is_a_video_model(fake_backend):

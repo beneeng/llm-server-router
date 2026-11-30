@@ -170,6 +170,18 @@ def test_file_type_comes_from_the_content_not_the_name(client, media):
     assert resp.json()["mode"] == "i2v"
 
 
+@pytest.mark.parametrize("seconds, status", [("0.5", 200), ("2", 400)])
+def test_inputs_that_must_cover_the_clip_are_checked_for_length(
+    client, media, seconds, status
+):
+    # The test clip lasts one second; the fake engine needs v2v sources to be
+    # at least as long as the requested output.
+    resp = _submit(
+        client, {"seconds": seconds}, files=[("input_reference", ("v", media["mp4"]))]
+    )
+    assert resp.status_code == status, resp.text
+
+
 @pytest.mark.parametrize("field, kind", [
     ("input_reference", "txt"),
     ("input_reference", "m3u8"),

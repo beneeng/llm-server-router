@@ -44,10 +44,16 @@ class Capabilities:
     frame_step: int = 1
     frame_offset: int = 1
     max_frames: int = 241
-    extra_params: Mapping[str, type] = field(default_factory=dict)
+    # Engine-specific options: a type, or the tuple of allowed strings.
+    extra_params: Mapping[str, type | tuple[str, ...]] = field(default_factory=dict)
+    integer_fps: bool = False
+    max_references: int = 8
+    # Video inputs that must be at least as long as the requested clip.
+    covering_inputs: frozenset[str] = frozenset()
+    video_mask: bool = True  # False: the mask must be a still image
 
     def __post_init__(self) -> None:
-        for name in ("fields", "control_types"):
+        for name in ("fields", "control_types", "covering_inputs"):
             object.__setattr__(self, name, frozenset(getattr(self, name)))
 
     def nearest_frames(self, wanted: float) -> int:

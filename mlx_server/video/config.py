@@ -6,7 +6,7 @@ generation that took an hour.
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -60,6 +60,7 @@ class VideoDefaults(_Strict):
     guidance_scale: float | None = None
     negative_prompt: str | None = None
     strength: float | None = Field(None, gt=0, le=1)
+    extra_params: dict[str, Any] = {}
 
     @field_validator("size")
     @classmethod

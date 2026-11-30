@@ -103,7 +103,12 @@ def _check_inputs(model: str, mode: str, spec: "ModeSpec", inputs: Set[str]) -> 
         raise InvalidRequest(f"Mode '{mode}' of model '{model}' does not use {_names(extra)}")
 
 
-def _sizing(model: "ModelConfig", caps: "Capabilities", fields: Mapping[str, Any]) -> dict:
+def _sizing(
+    model: "ModelConfig",
+    caps: "Capabilities",
+    fields: Mapping[str, Any],
+    durations: Mapping[str, float | None],
+) -> dict:
     defaults = model.video.defaults
     if ("width" in fields) != ("height" in fields):
         raise InvalidRequest("width and height must be given together")
@@ -127,6 +132,8 @@ def _sizing(model: "ModelConfig", caps: "Capabilities", fields: Mapping[str, Any
     low, high = caps.fps_range or (caps.default_fps, caps.default_fps)
     requested_fps = fields.get("fps", defaults.fps if defaults.fps is not None else caps.default_fps)
     fps = _number("fps", requested_fps, float, low, high)
+    if caps.integer_fps and not fps.is_integer():
+        raise InvalidRequest("fps must be an integer for this model")
 
     if "num_frames" in fields and "seconds" in fields:
         raise InvalidRequest("Give either seconds or num_frames, not both")
@@ -147,6 +154,23 @@ def _sizing(model: "ModelConfig", caps: "Capabilities", fields: Mapping[str, Any
                 f"seconds={seconds:g} exceeds the limit of {caps.max_frames} frames "
                 f"({caps.max_frames / fps:.1f}s at {fps:g} fps)"
             )
+    explicit = "num_frames" in fields or "seconds" in fields
+    known = {name for name, seconds in durations.items() if seconds is not None}
+    for name in sorted(caps.covering_inputs & known):
+        available = math.floor(durations[name] * fps + 0.5)
+        if frames <= available:
+            continue
+        shorter = caps.nearest_frames(available)
+        if shorter > available:
+            shorter -= caps.frame_step
+        if shorter < caps.frame_offset or available < 1:
+            raise InvalidRequest(f"{_API_NAME[name]} is too short ({durations[name]:.2f}s)")
+        if explicit:
+            raise InvalidRequest(
+                f"{_API_NAME[name]} is {durations[name]:.2f}s long, but {frames} frames at "
+                f"{fps:g} fps need {frames / fps:.2f}s (at most {shorter} frames)"
+            )
+        frames = shorter  # nothing was asked for: follow the source
     return {
         "width": width, "height": height, "fps": fps,
         "num_frames": frames, "seconds": frames / fps,
@@ -180,28 +204,42 @@ def _loras(model: "ModelConfig", value: Any) -> list[dict]:
     return [{"name": n, "scale": s} for n, s in selected.items()]
 
 
-def _extra_params(caps: "Capabilities", value: Any) -> dict:
-    if value is None:
-        return {}
-    params = _json("extra_params", value)
-    if not isinstance(params, dict):
-        raise InvalidRequest("extra_params must be a JSON object")
+def check_extra_params(caps: "Capabilities", params: Mapping[str, Any]) -> None:
     for key, item in params.items():
         kind = caps.extra_params.get(key)
         if kind is None:
             raise InvalidRequest(
                 f"Unknown extra_params key {key!r}. Supported: {sorted(caps.extra_params) or 'none'}"
             )
+        if isinstance(kind, tuple):
+            if item not in kind:
+                raise InvalidRequest(f"extra_params.{key} must be one of {', '.join(kind)}")
+            continue
         accepted = (int, float) if kind is float else kind
         if not isinstance(item, accepted) or (isinstance(item, bool) and kind is not bool):
             raise InvalidRequest(f"extra_params.{key} must be of type {kind.__name__}")
-    return params
+        if kind is float and not math.isfinite(item):
+            raise InvalidRequest(f"extra_params.{key} must be a finite number")
+
+
+def _extra_params(caps: "Capabilities", value: Any, defaults: Mapping[str, Any]) -> dict:
+    params = {} if value is None else _json("extra_params", value)
+    if not isinstance(params, dict):
+        raise InvalidRequest("extra_params must be a JSON object")
+    merged = {**defaults, **params}
+    check_extra_params(caps, merged)
+    return merged
 
 
 def build_job_fields(
-    model: "ModelConfig", fields: Mapping[str, Any], inputs: Set[str]
+    model: "ModelConfig",
+    fields: Mapping[str, Any],
+    inputs: Set[str],
+    reference_count: int = 0,
+    durations: Mapping[str, float | None] | None = None,
 ) -> dict[str, Any]:
-    """`fields`: the scalar request fields; `inputs`: which media were supplied."""
+    """`fields`: the scalar request fields; `inputs`: which media were supplied;
+    `durations`: for every supplied video input, its length (None: unknown)."""
     if unknown := set(fields) - SCALAR_FIELDS:
         raise InvalidRequest(
             f"Unknown field(s): {', '.join(sorted(unknown))}. "
@@ -220,10 +258,16 @@ def build_job_fields(
             f"Supported modes: {', '.join(caps.modes)}"
         )
     _check_inputs(model.name, mode, spec, inputs)
+    if reference_count > caps.max_references:
+        raise InvalidRequest(
+            f"Model '{model.name}' takes at most {caps.max_references} reference images"
+        )
+    if "mask" in (durations or {}) and not caps.video_mask:
+        raise InvalidRequest(f"Model '{model.name}' takes a still image as mask, not a video")
     job: dict[str, Any] = {"mode": mode, "prompt": prompt}
 
     if spec.sized:
-        job.update(_sizing(model, caps, fields))
+        job.update(_sizing(model, caps, fields, durations or {}))
     elif given := [f for f in _SIZING if f in fields]:
         raise InvalidRequest(
             f"Mode '{mode}' takes size and length from the source video; remove {', '.join(given)}"
@@ -275,5 +319,7 @@ def build_job_fields(
         raise InvalidRequest(
             f"Model '{model.name}' declares default_loras, but mode '{mode}' cannot apply them"
         )
-    job["extra_params"] = _extra_params(caps, fields.get("extra_params"))
+    job["extra_params"] = _extra_params(
+        caps, fields.get("extra_params"), model.video.defaults.extra_params
+    )
     return job

@@ -517,3 +517,54 @@ models:
       top_p: 1.0
       repetition_penalty: 1.0
       max_tokens: 16384
+
+  # ── Inkling 2 Mini Cyber via MTPLX — authorized red-teaming only ──────────
+  # Community LoRA merged locally into the Youssofal Optimized Quality pack
+  # above: sergiogmn/Inkling-2-Mini-Cyber-LoRA (r=16, alpha=32), applied at the
+  # documented splice scale 1.55 (effective 3.1x B@A) to self_attn.o_proj on
+  # layers 4-23, built with `scripts/merge_mtplx_lora.py` (checked against the
+  # adapter's published SHA-256; byte-identical delta on 3 sample layers to the
+  # upstream release, see its model card). Everything else (trunk, vision
+  # tower, DSpark draft head) is untouched, so footprint and speed track
+  # inkling-2-mini-mtplx above; max|delta| per layer stayed under 0.004 on the
+  # attention output weights. NOT an official Thinking Machines release - a
+  # third-party fine-tune with materially reduced refusals on offensive-cyber
+  # (and general harmful) prompts. Not reviewed against Thinking Machines'
+  # Model Acceptable Use Policy (circumventing safeguards / malicious code are
+  # listed as prohibited without a stated exception for authorized testing).
+  # Local use only, against systems you own or have written permission to
+  # test (e.g. your own home network) - do not expose this as a shared or
+  # public endpoint. Re-run the merge after re-downloading either source:
+  # Live-checked 2026-11-30 (tests/test_mtplx_live.py, router stopped): channel
+  # separation, every reasoning effort, images, long context, and the metrics
+  # endpoint all pass. Tool calls do not: in a 6-call probe the model only
+  # emitted a valid tool_calls response twice, and even then leaked stray text
+  # (a bare number, once a UUID) ahead of <think> in reasoning_content. Neither
+  # the model card nor the LoRA/splice cards mention this; it is plausibly the
+  # attention-only edit disrupting structured output, similar to its HumanEval+
+  # drop. Do not use this model where tool calls matter (agent/CLI harnesses);
+  # fine for direct chat. test_tool_call_round_trip in test_mtplx_live.py is
+  # therefore expected to fail here - that is the known defect, not a new bug.
+  #   scripts/merge_mtplx_lora.py --pack <inkling-2-mini-mtplx snapshot dir> \
+  #     --adapter <downloaded sergiogmn/Inkling-2-Mini-Cyber-LoRA dir> \
+  #     --out ~/.local/share/mlx/mtplx-packs/inkling-2-mini-cyber
+  - name: inkling-2-mini-cyber-mtplx
+    source: ~/.local/share/mlx/mtplx-packs/inkling-2-mini-cyber
+    backend: mtplx
+    thinking: true
+    lazy: true
+    memory_gb: 50  # same pack otherwise; see inkling-2-mini-mtplx above
+    extra_args:
+      - "--reasoning-effort"
+      - "medium"  # the card's own eval used thinking mode; non-thinking compliance was lower
+      - "--context-window"
+      - "131072"
+      - "--memory-limit"
+      - "48G"
+      - "--max-active-requests"
+      - "1"
+    defaults:
+      temperature: 1.0
+      top_p: 1.0
+      repetition_penalty: 1.0
+      max_tokens: 16384

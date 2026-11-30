@@ -177,6 +177,7 @@ Not every model supports every mode; unsupported fields are rejected with 400.
 | Wan 2.2 A14B i2v | i2v, flf2v | end frame experimental |
 | Wan 2.2 A14B t2v | t2v, v2v (`strength`, still-image mask) | |
 | Wan VACE 1.3B | t2v, ref2v, v2v (mask: image or video), control (depth/pose/canny) | |
+| MiniMax-H3 (disabled by default, licence) | t2v, i2v, flf2v, v2v and ref2v as references | Audio; 24 fps; 22 to 362 frames |
 | Bernini-R 1.3B / 14B | ref2v, v2v (+ references) | edits a video by instruction; 14B: 16 fps, ≤ 81 frames, ≤ 5 references |
 
 Job: `status` = `queued` → `in_progress` → `completed` | `failed`; `stage` says what an in-progress job does

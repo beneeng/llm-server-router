@@ -28,6 +28,7 @@ def write_video() -> None:
     )
 
 
+print(f"cwd={Path.cwd()}", flush=True)
 for repo in args.repo:
     print(f"using {repo}", flush=True)
 b = args.behavior

@@ -157,6 +157,10 @@ class JobBackend(Backend):
         """Everything that must be on disk before this job can run."""
         return []
 
+    def working_dir(self, job_dir: Path) -> Path:
+        """The directory the engine process runs in."""
+        return job_dir
+
     def command(
         self,
         model: "ModelConfig",
@@ -192,8 +196,12 @@ class JobBackend(Backend):
     def _pin_hash(self) -> str:
         return hashlib.sha256("\n".join(self.pins()).encode()).hexdigest()
 
+    def installed(self) -> bool:
+        """Is the env's content there at all? Override for non-Python engines."""
+        return super().is_provisioned()
+
     def is_provisioned(self) -> bool:
-        if not super().is_provisioned():
+        if not self.installed():
             return False
         try:
             return self._stamp_path().read_text() == self._pin_hash()

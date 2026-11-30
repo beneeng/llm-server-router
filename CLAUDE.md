@@ -127,6 +127,7 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `mlxgen` (video) | none (job: `mlxgen-generate-wan`) | `mlxgen` → `~/.local/share/mlx/venvs/mlxgen/` |
 | `ltx` (video) | none (job: `ltx-2-mlx`) | `ltx` → `~/.local/share/mlx/venvs/ltx/` |
 | `bernini` (video) | job: `video/engines/bernini_main.py` | `bernini` → `~/.local/share/mlx/venvs/bernini/` |
+| `h3` (video) | none (job: `h3` binary) | `h3` → source checkout + build in `~/.local/share/mlx/venvs/h3/src/` |
 | `mlx-audio` | `mlx_audio_wrapper.py` | `audio` → `~/.local/share/mlx/venvs/audio/` |
 | `mflux` | `mflux_wrapper.py` | `image` → `~/.local/share/mlx/venvs/image/` |
 | `mflux2` | `mflux2_wrapper.py` | `image` → `~/.local/share/mlx/venvs/image/` |
@@ -254,6 +255,11 @@ packs would silently produce garbage (the loader is wrapped to pass the quantiza
 source video would be sampled across its whole length (it is cut to the requested frames at 16 fps first). Progress
 comes from a wrapped scheduler step. Re-check all three on a pin bump. `google/umt5-xxl` is fetched unpinned
 (tokenizer files only) because the engine looks it up by name on the default branch.
+
+**`h3` (antirez/h3.c, commit pinned: MiniMax-H3)** - built with `make`, no pip; it must run with its source directory as
+cwd (relative `h3_shaders.metal`). Reference modes need `FL2VA/` and `Ref2VA/` (identical files are shared in the HF
+cache, and the disk preflight counts them once). **The model licence excludes the EU, UK, South Korea and the USA,
+outputs included - the entry stays commented out in the example config; do not enable it unasked.**
 
 ## API specification — keep in sync
 

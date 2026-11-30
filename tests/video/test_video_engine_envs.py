@@ -16,6 +16,7 @@ import pytest
 from mlx_server import manager
 from mlx_server.backends import BACKENDS
 import test_video_bernini as bernini
+import test_video_h3 as h3
 import test_video_ltx as ltx
 from test_video_mlxgen import LIGHTNING, model, request
 
@@ -245,3 +246,40 @@ def test_bernini_loader_against_the_real_model_class(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "quantized pack loads" in result.stdout
     assert "without quantization" in result.stdout
+
+
+# ── h3 ─────────────────────────────────────────────────────────────────────
+
+H3_CASES = {
+    "t2v": ((), {"num_inference_steps": 4}),
+    "flf2v-fast": (("first_frame", "last_frame"), {"extra_params": {
+        "reuse": 2, "layers": 45, "token_reduction": True, "int8_row_fc2": True,
+    }}),
+    "streaming": ((), {"extra_params": {"ssd_streaming": True, "core_reuse": 4}}),
+    "refs": (("source_video",), {"refs": 2, "extra_params": {"ref_image_size": "max"}}),
+    "ref-audio": (("source_video",), {"extra_params": {"use_source_audio": True}}),
+}
+
+
+@pytest.mark.parametrize("case", H3_CASES)
+def test_h3_accepts_our_command_line(case, job_dir):
+    inputs, fields = H3_CASES[case]
+    job = h3.request(inputs, **dict(fields))
+    weights = job_dir / "weights"
+    weights.mkdir()
+    backend = BACKENDS["h3"]
+
+    result = subprocess.run(
+        backend.command(
+            job.model_entry(), job, job_dir, job_dir / "output.mp4", {h3.REPO: weights}
+        ),
+        capture_output=True, text=True, cwd=backend.working_dir(job_dir), timeout=120,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output  # 2 would be a rejected command line
+    assert "h3: missing required model file" in output, output
+
+
+def test_h3_shaders_are_where_the_engine_looks_for_them(tmp_path):
+    assert (BACKENDS["h3"].working_dir(tmp_path) / "h3_shaders.metal").is_file()

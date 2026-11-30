@@ -160,17 +160,18 @@ class Runner:
             needed = self.backend.downloads(self.model, self.job.request)
         except (ValueError, OSError) as exc:
             raise JobFailed("download_failed", str(exc)) from exc
+        if any(self.hub.cached(download) is None for download in needed):
+            self._stage("downloading")
+            try:
+                preflight(self.hub, needed)
+            except PreflightError as exc:
+                raise JobFailed(
+                    exc.code if exc.code == "insufficient_disk" else "download_failed",
+                    str(exc),
+                ) from exc
         for download in needed:
             path = self.hub.cached(download)
             if path is None:
-                self._stage("downloading")
-                try:
-                    preflight(self.hub, [download])
-                except PreflightError as exc:
-                    raise JobFailed(
-                        exc.code if exc.code == "insufficient_disk" else "download_failed",
-                        str(exc),
-                    ) from exc
                 log.flush()
                 result = subprocess.run(
                     self.hub.fetch_argv(download), stdin=subprocess.DEVNULL,
@@ -227,7 +228,8 @@ class Runner:
         self._deadline = now + self.model.video.max_runtime_minutes * 60
         engine = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, start_new_session=True, cwd=self.dir, env=env,
+            stderr=subprocess.STDOUT, start_new_session=True,
+            cwd=self.backend.working_dir(self.dir), env=env,
         )
         write_atomic(self.dir / "engine.pgid", str(engine.pid))
         self._engine = engine

@@ -997,7 +997,9 @@ components:
             `solver`, `low_ram`, `resize_mode` (crop|pad|resize),
             `conditioning_scale` (VACE).  Bernini: `reference_guidance`,
             `source_guidance` (1.3B); `omega_video`, `omega_image`,
-            `omega_text`, `eta` (14B).
+            `omega_text`, `eta` (14B).  H3: `reuse`, `layers`, `core_reuse`,
+            `token_reduction`, `ssd_streaming`, `int8_row_fc2`,
+            `ref_image_size` (match|max), `use_source_audio`.
 
     VideoObject:
       type: object

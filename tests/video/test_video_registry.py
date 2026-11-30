@@ -26,7 +26,7 @@ def _text(name: str) -> ModelConfig:
 
 def test_only_video_backends_are_job_backends():
     jobs = {name for name, b in BACKENDS.items() if b.kind == "job"}
-    assert jobs == {"mlxgen", "ltx", "bernini"}
+    assert jobs == {"mlxgen", "ltx", "bernini", "h3"}
     assert all(b.modalities == {"video"} for b in BACKENDS.values() if b.kind == "job")
 
 

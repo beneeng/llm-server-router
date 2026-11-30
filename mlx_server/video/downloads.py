@@ -69,8 +69,9 @@ class Hub:
             pass
         return None
 
-    def remote_size(self, d: Download) -> int:
-        """Bytes to transfer. Also verifies that we are allowed to download."""
+    def remote_files(self, d: Download) -> list[tuple[str, int]]:
+        """(content id, bytes) of every file of a download; identical files share
+        an id and are transferred once. Also verifies that we may download."""
         api = HfApi()
         try:
             api.auth_check(d.repo)
@@ -88,7 +89,7 @@ class Hub:
         files = filter_repo_objects(
             info.siblings, allow_patterns=list(d.patterns) or None, key=lambda s: s.rfilename,
         )
-        return sum(f.size or 0 for f in files)
+        return [(f.lfs.sha256 if f.lfs else f.blob_id, f.size or 0) for f in files]
 
     def free_bytes(self) -> int:
         """Free space on the filesystem that holds the HF cache."""
@@ -119,13 +120,21 @@ class Hub:
 
 def preflight(hub: Hub, downloads: Sequence[Download]) -> None:
     """Raise PreflightError unless everything missing can be fetched and fits."""
-    needed = 0
-    for d in downloads:
-        if hub.cached(d) is None:
-            try:
-                needed += hub.remote_size(d)
-            except HubError as exc:
+    missing = [d for d in downloads if hub.cached(d) is None]
+    wanted: dict[str, int] = {}
+    present: set[str] = set()
+    for d in downloads if missing else ():
+        try:
+            files = hub.remote_files(d)
+        except HubError as exc:
+            if d in missing:
                 raise PreflightError(exc.code, str(exc)) from exc
+            continue  # already here; only needed to recognise shared files
+        if d in missing:
+            wanted.update(files)
+        else:
+            present.update(key for key, _ in files)
+    needed = sum(size for key, size in wanted.items() if key not in present)
     free = hub.free_bytes()
     if free < needed + RESERVE_BYTES:
         raise PreflightError(

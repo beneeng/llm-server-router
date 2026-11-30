@@ -41,6 +41,8 @@ def _record_awake(pid: int) -> None:
 
 runner.hold_awake = _record_awake
 runner.make_hub = lambda state_dir: FakeHub(venvs)
+if (venvs / "workdir").exists():
+    backend.working_dir = lambda job_dir: venvs
 repos_file = venvs / "repos"
 if repos_file.exists():
     backend.repos = tuple(repos_file.read_text().split())

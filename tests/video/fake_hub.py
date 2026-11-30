@@ -33,18 +33,22 @@ class FakeHub(Hub):
         self.offline = offline
 
     def _name(self, d: Download) -> str:
-        return d.repo.replace("/", "--")
+        suffix = "".join(c for c in "".join(d.patterns) if c.isalnum())
+        return d.repo.replace("/", "--") + (f"--{suffix}" if suffix else "")
 
     def cached(self, d: Download) -> Path | None:
         path = self.root / "cached" / self._name(d)
         return path if path.exists() else None
 
-    def remote_size(self, d: Download) -> int:
+    # Per pattern set, for tests about files that several downloads share.
+    files: dict[tuple[str, ...], list[tuple[str, int]]] = {}
+
+    def remote_files(self, d: Download) -> list[tuple[str, int]]:
         if self.offline:
             raise HubError("unavailable", "no network")
         if d.repo in self.gated:
             raise HubError("gated", f"{d.repo} is gated")
-        return self.size
+        return self.files.get(d.patterns, [(f"{d.repo}:{d.patterns}", self.size)])
 
     def free_bytes(self) -> int:
         return self.free

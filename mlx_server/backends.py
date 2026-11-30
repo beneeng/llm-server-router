@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 from .backend_base import Backend, JobBackend
 from .video.engines.bernini import Bernini
+from .video.engines.h3 import H3
 from .video.engines.ltx import Ltx
 from .video.engines.mlxgen import MlxGen
 
@@ -418,5 +419,5 @@ class MfluxIdeogram(Backend):
 
 BACKENDS: dict[str, Backend] = {
     b.name: b
-    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), MlxGen(), Ltx(), Bernini())
+    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), MlxGen(), Ltx(), Bernini(), H3())
 }

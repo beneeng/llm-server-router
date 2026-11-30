@@ -229,3 +229,18 @@ def test_engines_find_ffmpeg_even_with_a_minimal_path():
     assert engine_path("/usr/bin:/bin").split(":")[:2] == ["/usr/bin", "/bin"]
     assert "/opt/homebrew/bin" in engine_path("/usr/bin:/bin").split(":")
     assert engine_path("/opt/homebrew/bin:/bin") == "/opt/homebrew/bin:/bin"
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_engine_working_directory_comes_from_the_backend(
+    store, new_job, launch, venvs, override
+):
+    if override:
+        (venvs / "workdir").touch()
+    job = new_job()
+
+    assert _run(store, launch, job).status == "completed"
+
+    expected = venvs if override else store.job_dir(job.id)
+    log = (store.job_dir(job.id) / "job.log").read_text()
+    assert f"cwd={expected.resolve()}" in log

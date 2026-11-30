@@ -61,10 +61,10 @@ def new_job(fake_backend, store):
 
 
 def clip(duration: float | None = 10.0, width: int = 768, height: int = 448,
-         fps: float | None = 24.0) -> VideoInfo:
+         fps: float | None = 24.0, audio: bool = False) -> VideoInfo:
     """Facts about an uploaded video, as ffprobe would report them."""
     frames = int(duration * fps) if duration is not None and fps else None
-    return VideoInfo(width, height, fps, frames, duration)
+    return VideoInfo(width, height, fps, frames, duration, has_audio=audio)
 
 
 def wait_for(predicate, timeout: float = 15.0, what: str = "condition"):

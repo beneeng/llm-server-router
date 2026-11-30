@@ -215,6 +215,9 @@ class JobStore:
     def grant_memory(self, job_id: str, gb: float) -> None:
         write_atomic(self.job_dir(job_id) / "grant", repr(float(gb)))
 
+    def clear_grant(self, job_id: str) -> None:
+        (self.job_dir(job_id) / "grant").unlink(missing_ok=True)
+
     def granted_gb(self, job_id: str) -> float | None:
         try:
             return float((self.job_dir(job_id) / "grant").read_text())

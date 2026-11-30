@@ -33,6 +33,11 @@ def test_loop_runs_a_job_to_completion_granting_memory(store, new_job, scheduler
     monkeypatch.setattr(service, "LOOP_SECONDS", 0.05)
     job = new_job()
     mem = MemoryManager(ServerConfig(max_total_memory_gb=None, min_free_memory_gb=0))
+    grants: list[float] = []
+    real_grant = store.grant_memory
+    monkeypatch.setattr(
+        store, "grant_memory", lambda i, gb: (grants.append(gb), real_grant(i, gb))
+    )
 
     async def drive() -> None:
         task = asyncio.create_task(service.run_scheduler(scheduler, mem))
@@ -46,7 +51,7 @@ def test_loop_runs_a_job_to_completion_granting_memory(store, new_job, scheduler
     asyncio.run(drive())
 
     assert store.get(job.id).state.status == "completed"
-    assert store.granted_gb(job.id) == 5
+    assert grants == [5]
 
 
 def test_loop_survives_an_error_in_one_round(monkeypatch):

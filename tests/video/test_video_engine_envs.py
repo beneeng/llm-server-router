@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import clip
 from mlx_server import manager
 from mlx_server.backends import BACKENDS
 import test_video_bernini as bernini
@@ -264,7 +265,7 @@ H3_CASES = {
 @pytest.mark.parametrize("case", H3_CASES)
 def test_h3_accepts_our_command_line(case, job_dir):
     inputs, fields = H3_CASES[case]
-    job = h3.request(inputs, **dict(fields))
+    job = h3.request(inputs, source=clip(5.0, audio=True), **dict(fields))
     weights = job_dir / "weights"
     weights.mkdir()
     backend = BACKENDS["h3"]

@@ -19,6 +19,8 @@ class ModeSpec:
     fields: frozenset[str] = frozenset()
     # False: size and length come from the source video and cannot be chosen.
     sized: bool = True
+    # False: only the picture size comes from the source; the length can be chosen.
+    canvas: bool = True
 
     def __post_init__(self) -> None:
         for name in ("required", "optional", "fields"):
@@ -46,6 +48,8 @@ class Capabilities:
     max_frames: int = 241
     # Engine-specific options: a type, or the tuple of allowed strings.
     extra_params: Mapping[str, type | tuple[str, ...]] = field(default_factory=dict)
+    # Allowed (lowest, highest) value of numeric extra_params.
+    extra_ranges: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     integer_fps: bool = False
     max_references: int = 8
     # Video inputs that must be at least as long as the requested clip.

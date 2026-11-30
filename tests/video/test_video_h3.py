@@ -157,11 +157,25 @@ def test_references_exclude_frame_anchors():
         request(("first_frame",), refs=1, mode="ref2v")
 
 
-@pytest.mark.parametrize("length", [1.0, 20.0])
-def test_source_audio_must_be_2_to_15_seconds(length):
-    with pytest.raises(InvalidRequest, match="2 and 15"):
-        request(("source_video",), source=clip(length),
-                extra_params={"use_source_audio": True}, seconds=1)
+KEEP_AUDIO = {"use_source_audio": True}
+
+
+@pytest.mark.parametrize("length", [1.0, 2.2, 20.0])
+def test_source_audio_needs_a_source_of_56_frames_to_15_seconds(length):
+    with pytest.raises(InvalidRequest, match="use_source_audio"):
+        request(("source_video",), source=clip(length, audio=True), extra_params=KEEP_AUDIO,
+                seconds=3)
+
+
+def test_source_audio_needs_56_output_frames():
+    with pytest.raises(InvalidRequest, match="56"):
+        request(("source_video",), source=clip(5.0, audio=True), extra_params=KEEP_AUDIO,
+                num_frames=39)
+
+
+def test_source_audio_needs_an_audio_track():
+    with pytest.raises(InvalidRequest, match="no audio"):
+        request(("source_video",), source=clip(5.0), extra_params=KEEP_AUDIO)
 
 
 def test_at_most_nine_reference_images():
@@ -225,7 +239,7 @@ def test_references_keep_their_order_and_video_is_silent_by_default():
 
 
 def test_source_audio_can_be_kept():
-    args = argv(request(("source_video",), extra_params={
+    args = argv(request(("source_video",), source=clip(5.0, audio=True), extra_params={
         "use_source_audio": True, "int8_row_fc2": False,
     }))
     assert option(args, "--ref-video") == "/job/inputs/source_video.mp4"

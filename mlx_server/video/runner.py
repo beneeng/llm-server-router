@@ -33,6 +33,7 @@ from ..manager import ensure_backend_env
 from ..memory import _proc_rss_bytes
 from .downloads import Hub, PreflightError, preflight
 from .media import MediaError, engine_path, probe, thumbnail
+from .schema import JobOutput
 from .store import Job, JobStore, write_atomic
 
 POLL_SECONDS = 0.5
@@ -280,7 +281,7 @@ class Runner:
         except MediaError as exc:
             raise JobFailed("invalid_output", f"The engine produced no usable video: {exc}") from exc
         thumbnail(output, self.dir / "thumbnail.jpg")
-        return {k: v for k, v in asdict(info).items() if k != "format_name"}
+        return {k: v for k, v in asdict(info).items() if k in JobOutput.model_fields}
 
     # ── entry ──────────────────────────────────────────────────────────────
 
@@ -321,6 +322,7 @@ class Runner:
             watcher.join(timeout=5)
             if self._engine is not None and self._engine.poll() is None:
                 self._terminate_children(signal.SIGKILL)
+            self.store.clear_grant(self.job.id)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -333,3 +333,28 @@ def test_other_lines_are_not_progress():
     parse = BACKENDS["ltx"].progress_parser(request())
     assert parse("[phase] loading DiT...") is None
     assert parse("[estimate] stage 1: 8 steps x 1 passes") is None
+
+
+LONG = clip(30.0)  # 720 frames at 24 fps
+
+
+@pytest.mark.parametrize("fields, source", [
+    (RETAKE, LONG),
+    (EXTEND_HIGH, LONG),
+    ({"mode": "extend", "extra_params": {"extend_seconds": 100000.0}}, clip()),
+    ({"mode": "extend", "extra_params": {"extend_seconds": 11.0}}, clip()),  # 10 s + 11 s
+])
+def test_clips_beyond_the_frame_limit_are_refused(fields, source):
+    with pytest.raises(InvalidRequest, match="481 frames"):
+        request(("source_video",), source=source, **dict(fields))
+
+
+def test_extend_up_to_the_frame_limit():
+    request(("source_video",), mode="extend", extra_params={"extend_seconds": 9.9})
+
+
+@pytest.mark.parametrize("extra", [{"stage2_steps": 0}, {"stage2_steps": -3},
+                                   {"stage2_steps": 10**9}])
+def test_stage2_steps_out_of_range(extra):
+    with pytest.raises(InvalidRequest, match="stage2_steps"):
+        request(extra_params=extra)

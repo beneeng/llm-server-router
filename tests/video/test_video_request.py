@@ -214,3 +214,9 @@ def test_extra_params_are_typed_and_allow_listed(model):
     error(model, extra_params='{"shell": "rm"}')
     error(model, extra_params='{"behavior": 3}')
     error(model, extra_params="[1]")
+
+
+@pytest.mark.parametrize("field", ["prompt", "negative_prompt"])
+def test_text_with_a_null_byte_is_refused(model, field):
+    # It could not be passed to an engine, and would only fail after downloads.
+    assert field in error(model, **{field: "a\x00b"})

@@ -299,3 +299,9 @@ def test_inputs_choose_the_pipeline_function(
     assert len(kwargs.get("reference_images") or []) == refs
     assert "omega_V" not in kwargs  # not given: the engine's default applies
     assert utils.load_wan_model is not _upstream_loader  # patched
+
+
+@pytest.mark.parametrize("extra", [{"omega_text": -1}, {"eta": 2.0}])
+def test_guidance_out_of_range(extra):
+    with pytest.raises(InvalidRequest):
+        request(refs=1, extra_params=extra)

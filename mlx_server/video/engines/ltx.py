@@ -80,6 +80,7 @@ _CAPABILITIES = Capabilities(
     frame_offset=1,
     max_frames=481,
     covering_inputs={"source_video", "control_video"},
+    extra_ranges={"stage2_steps": (1, 50)},
     extra_params={
         "quality": ("fast", "high"),
         "topology": _TOPOLOGIES,
@@ -123,6 +124,16 @@ def _check_source(mode: str, extras: Mapping[str, Any], source: VideoInfo) -> No
     frames = source.frame_count()
     if frames is None:
         return
+    # The whole clip is decoded (and, except for a fast extend, denoised), so
+    # the frame limit of generation applies to source plus extension.
+    total = frames
+    if mode == "extend":
+        total += 8 * math.ceil(extras["extend_seconds"] * (source.fps or 24.0) / 8)
+    if total > _CAPABILITIES.max_frames:
+        raise ValueError(
+            f"{mode} would work on {total} frames; the limit is "
+            f"{_CAPABILITIES.max_frames} frames"
+        )
     if mode == "extend" and not _high(extras) and frames < _CARRIED_FRAMES:
         raise ValueError(f"a fast extend needs a source of at least {_CARRIED_FRAMES} frames")
     if mode == "retake" and source.fps:

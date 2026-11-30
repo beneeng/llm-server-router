@@ -31,6 +31,13 @@ def _status(store, job):
     return store.get(job.id).state.status
 
 
+def _gone(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
 def _drive(scheduler, predicate, what="condition", grant=True):
     """Tick like the router does, granting memory to a job that waits for it."""
     def step():
@@ -155,3 +162,45 @@ def test_stop_all_cancels_the_running_job_and_leaves_queued_ones(store, new_job,
     assert store.get(running.id).state.error.code == "cancelled"
     assert _status(store, queued) == "queued"
     assert not store.is_running(running.id)
+
+
+def test_stop_all_also_kills_what_a_dead_runner_left_behind(store, new_job, make_scheduler):
+    """The runner died while no router was ticking; `mlx stop` is the next
+    thing to look."""
+    job = new_job("hang")
+    scheduler = make_scheduler()
+    _drive(scheduler, (store.job_dir(job.id) / "engine.ready").exists, "engine")
+    engine = int((store.job_dir(job.id) / "engine.pgid").read_text())
+    runner = int((store.job_dir(job.id) / "runner.pid").read_text())
+    os.kill(runner, signal.SIGKILL)
+    wait_for(lambda: not store.is_running(job.id), what="runner to die")
+
+    stopped = make_scheduler().stop_all(timeout=5)
+
+    assert stopped == [job.id]
+    assert store.get(job.id).state.status == "failed"
+    wait_for(lambda: _gone(engine), what="orphan to be killed")
+
+
+def test_a_dead_runners_download_is_killed_too(store, new_job, make_scheduler, venvs):
+    (venvs / "repos").write_text("org/weights")
+    (venvs / "fetch-behavior").write_text("hang")
+    job = new_job()
+    scheduler = make_scheduler()
+    _drive(scheduler, (venvs / "download.ready").exists, "download")
+    runner = psutil.Process(int((store.job_dir(job.id) / "runner.pid").read_text()))
+    [download] = [p for p in runner.children() if "caffeinate" not in p.name()]
+    runner.kill()
+
+    _drive(scheduler, lambda: _status(store, job) == "failed", "job to fail")
+
+    wait_for(lambda: _gone(download.pid), what="download to be killed")
+
+
+@pytest.mark.parametrize("behavior", ["ok", "fail"])
+def test_finished_jobs_keep_no_memory_grant(store, new_job, make_scheduler, behavior):
+    job = new_job(behavior)
+    scheduler = make_scheduler()
+    _drive(scheduler, lambda: store.get(job.id).finished, "job to finish")
+    wait_for(lambda: not store.is_running(job.id), what="runner to exit")
+    assert store.granted_gb(job.id) is None

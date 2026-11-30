@@ -305,3 +305,73 @@ def _event(phase: str, progress: float) -> str:
 ])
 def test_progress_from_json_events(line, percent):
     assert BACKENDS["mlxgen"].parse_progress(line) == percent
+
+
+def _bernini(inputs=(), refs=0, source=None, **fields):
+    m = model("bernini-1.3b")
+    fields.setdefault("prompt", "x")
+    names = set(inputs) | ({"reference_images"} if refs else set())
+    videos = {n: source or clip() for n in inputs}
+    return build_job_fields(m, fields, names, refs, videos=videos)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"refs": 1, "num_frames": 17},
+    {"refs": 1, "seconds": 1},
+    {"inputs": ("source_video",), "source": clip(1.0)},
+    {"inputs": ("source_video",), "num_frames": 21, "num_inference_steps": 13},
+])
+def test_bernini_needs_25_frames_beyond_twelve_steps(kwargs):
+    with pytest.raises(InvalidRequest, match="25 frames"):
+        _bernini(**kwargs)
+
+
+def test_bernini_short_smoke_runs_are_allowed_with_few_steps():
+    assert _bernini(refs=1, num_frames=17, num_inference_steps=12)["num_frames"] == 17
+
+
+def test_bernini_edit_length_follows_a_short_source():
+    assert _bernini(("source_video",), source=clip(2.0))["num_frames"] == 29
+
+
+def test_bernini_edit_longer_than_the_source_is_refused():
+    with pytest.raises(InvalidRequest, match="source_video"):
+        _bernini(("source_video",), source=clip(2.0), num_frames=81)
+
+
+@pytest.mark.parametrize("fields", [{"size": "832x480"}, {"width": 832, "height": 480}])
+def test_bernini_takes_the_canvas_of_an_edit_from_the_source(fields):
+    with pytest.raises(InvalidRequest, match="size"):
+        _bernini(("source_video",), **fields)
+
+
+def test_bernini_edit_sends_no_canvas_to_the_engine():
+    m = model("bernini-1.3b")
+    job = request(m, ("source_video",), num_frames=33)
+    assert job.width is None and job.height is None and job.num_frames == 33
+    args = argv(m, job)
+    assert "--width" not in args and "--height" not in args
+    assert option(args, "--frames") == ["33"]
+
+
+def test_resize_mode_needs_something_to_resize():
+    with pytest.raises(InvalidRequest, match="resize_mode"):
+        request(model("wan-t2v"), extra_params={"resize_mode": "pad"})
+
+
+def test_resize_mode_for_a_source_video():
+    job = request(model("wan-t2v"), ("source_video",), extra_params={"resize_mode": "pad"})
+    assert job.extra_params["resize_mode"] == "pad"
+
+
+@pytest.mark.parametrize("family, extra", [
+    ("wan-i2v", {"flow_shift": 0}), ("wan-i2v", {"flow_shift": -1.0}),
+    ("wan-i2v", {"guidance_2": -1}), ("wan-vace", {"conditioning_scale": -0.5}),
+    ("bernini-1.3b", {"source_guidance": -1}),
+    ("wan-i2v", {"flow_shift": 10**400}),
+])
+def test_extra_params_out_of_range(family, extra):
+    inputs = ("first_frame",) if family == "wan-i2v" else ()
+    refs = 1 if family.startswith("bernini") else 0
+    with pytest.raises(InvalidRequest):
+        request(model(family), inputs, refs=refs, extra_params=extra)

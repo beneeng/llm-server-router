@@ -498,3 +498,17 @@ def test_previz_script_against_the_real_api(client, cfg, store, tmp_path, monkey
     assert job.request.num_frames == 17
     assert job.request.inputs.first_frame and job.request.inputs.control_video
     assert (tmp_path / "out" / "video.mp4").read_bytes()[4:8] == b"ftyp"
+
+
+@pytest.mark.parametrize("with_audio", [True, False])
+def test_probe_reports_whether_a_video_has_sound(tmp_path, with_audio):
+    from mlx_server.video.media import probe
+
+    out = tmp_path / "v.mp4"
+    sound = ["-f", "lavfi", "-i", "sine=duration=1"] if with_audio else []
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=size=64x48:rate=8:duration=1", *sound,
+            "-pix_fmt", "yuv420p", str(out))
+
+    info = probe(out)
+
+    assert info.has_audio is with_audio and (info.width, info.height) == (64, 48)

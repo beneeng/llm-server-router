@@ -24,6 +24,7 @@ class VideoInfo:
     frames: int | None
     duration: float | None
     format_name: str = ""
+    has_audio: bool = False
 
     def frame_count(self) -> int | None:
         """Frames in the video; estimated for containers that do not say."""
@@ -66,16 +67,16 @@ def probe(path: Path) -> VideoInfo:
     """Describe the first video stream (images count: one frame)."""
     result = subprocess.run(
         [_tool("ffprobe"), "-v", "error", "-protocol_whitelist", "file",
-         "-select_streams", "v:0",
-         "-show_entries", "stream=width,height,avg_frame_rate,nb_frames:format=duration,format_name",
+         "-show_entries",
+         "stream=codec_type,width,height,avg_frame_rate,nb_frames:format=duration,format_name",
          "-of", "json", f"file:{path}"],
         capture_output=True, text=True, timeout=_TIMEOUT,
     )
     try:
         data = json.loads(result.stdout)
-        stream = data["streams"][0]
+        stream = next(s for s in data["streams"] if s.get("codec_type") == "video")
         width, height = int(stream["width"]), int(stream["height"])
-    except (ValueError, KeyError, IndexError):
+    except (ValueError, KeyError, StopIteration):
         raise MediaError(f"{path.name} is not a readable video or image") from None
     if result.returncode != 0 or width <= 0 or height <= 0:
         raise MediaError(f"{path.name} is not a readable video or image")
@@ -89,6 +90,7 @@ def probe(path: Path) -> VideoInfo:
         frames=int(frames) if str(frames).isdigit() else None,
         duration=float(duration) if duration not in (None, "N/A") else None,
         format_name=container.get("format_name", ""),
+        has_audio=any(s.get("codec_type") == "audio" for s in data["streams"]),
     )
 
 

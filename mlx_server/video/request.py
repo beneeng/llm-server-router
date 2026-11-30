@@ -65,6 +65,8 @@ def _number(name: str, value: Any, kind: type, low: float, high: float) -> Any:
 
 
 def _text(name: str, value: Any) -> str:
+    if isinstance(value, str) and "\0" in value:
+        raise InvalidRequest(f"{name} must not contain null bytes")
     if not isinstance(value, str) or len(value) > _MAX_TEXT:
         raise InvalidRequest(f"{name} must be text of at most {_MAX_TEXT} characters")
     return value
@@ -104,23 +106,15 @@ def _check_inputs(model: str, mode: str, spec: "ModeSpec", inputs: Set[str]) -> 
         raise InvalidRequest(f"Mode '{mode}' of model '{model}' does not use {_names(extra)}")
 
 
-def _sizing(
-    model: "ModelConfig",
-    caps: "Capabilities",
-    fields: Mapping[str, Any],
-    videos: Mapping[str, "VideoInfo"],
-) -> dict:
-    defaults = model.video.defaults
-    if ("width" in fields) != ("height" in fields):
-        raise InvalidRequest("width and height must be given together")
-    if "size" in fields and "width" in fields:
-        raise InvalidRequest("Give either size or width/height, not both")
+def _picture(
+    caps: "Capabilities", fields: Mapping[str, Any], default: str | None
+) -> dict[str, int]:
     if "width" in fields:
         width = _number("width", fields["width"], int, 1, 8192)
         height = _number("height", fields["height"], int, 1, 8192)
     else:
         try:
-            width, height = parse_size(str(fields.get("size") or defaults.size or caps.default_size))
+            width, height = parse_size(str(fields.get("size") or default or caps.default_size))
         except ValueError as exc:
             raise InvalidRequest(str(exc)) from None
     if width % caps.size_multiple or height % caps.size_multiple:
@@ -129,6 +123,29 @@ def _sizing(
         )
     if width * height > caps.max_pixels:
         raise InvalidRequest(f"size {width}x{height} exceeds {caps.max_pixels} pixels")
+    return {"width": width, "height": height}
+
+
+def _sizing(
+    model: "ModelConfig",
+    caps: "Capabilities",
+    fields: Mapping[str, Any],
+    videos: Mapping[str, "VideoInfo"],
+    canvas: bool,
+) -> dict:
+    defaults = model.video.defaults
+    picture: dict[str, int] = {}
+    if not canvas:
+        if given := [f for f in ("size", "width", "height") if f in fields]:
+            raise InvalidRequest(
+                f"This mode takes the picture size from the source video; remove {', '.join(given)}"
+            )
+    elif ("width" in fields) != ("height" in fields):
+        raise InvalidRequest("width and height must be given together")
+    elif "size" in fields and "width" in fields:
+        raise InvalidRequest("Give either size or width/height, not both")
+    else:
+        picture = _picture(caps, fields, defaults.size)
 
     low, high = caps.fps_range or (caps.default_fps, caps.default_fps)
     requested_fps = fields.get("fps", defaults.fps if defaults.fps is not None else caps.default_fps)
@@ -173,10 +190,7 @@ def _sizing(
                 f"{fps:g} fps need {frames / fps:.2f}s (at most {shorter} frames)"
             )
         frames = shorter  # nothing was asked for: follow the source
-    return {
-        "width": width, "height": height, "fps": fps,
-        "num_frames": frames, "seconds": frames / fps,
-    }
+    return {**picture, "fps": fps, "num_frames": frames, "seconds": frames / fps}
 
 
 def _loras(model: "ModelConfig", value: Any) -> list[dict]:
@@ -220,8 +234,19 @@ def check_extra_params(caps: "Capabilities", params: Mapping[str, Any]) -> None:
         accepted = (int, float) if kind is float else kind
         if not isinstance(item, accepted) or (isinstance(item, bool) and kind is not bool):
             raise InvalidRequest(f"extra_params.{key} must be of type {kind.__name__}")
-        if kind is float and not math.isfinite(item):
-            raise InvalidRequest(f"extra_params.{key} must be a finite number")
+        if kind is float:
+            try:
+                finite = math.isfinite(float(item))
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise InvalidRequest(f"extra_params.{key} must be a finite number")
+        if bounds := caps.extra_ranges.get(key):
+            low, high = bounds
+            if not low <= item <= high:
+                raise InvalidRequest(
+                    f"extra_params.{key} must be between {low:g} and {high:g}"
+                )
 
 
 def _extra_params(caps: "Capabilities", value: Any, defaults: Mapping[str, Any]) -> dict:
@@ -270,7 +295,7 @@ def build_job_fields(
     job: dict[str, Any] = {"mode": mode, "prompt": prompt}
 
     if spec.sized:
-        job.update(_sizing(model, caps, fields, videos))
+        job.update(_sizing(model, caps, fields, videos, spec.canvas))
     elif given := [f for f in _SIZING if f in fields]:
         raise InvalidRequest(
             f"Mode '{mode}' takes size and length from the source video; remove {', '.join(given)}"

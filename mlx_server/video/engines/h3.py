@@ -31,6 +31,9 @@ _COMMIT = "8974cc055ea9c02fcd14cc27dfda3e1027c05153"
 
 PINNED = {"MiniMaxAI/MiniMax-H3": "12253298adb81e36757eabebb81d2ba1c0cc70cc"}
 _DEFAULT_STEPS = 20
+# A kept soundtrack is cut to the reference frames and needs 2 s, which on the
+# 17n+5 grid means 56 frames.
+_AUDIO_FRAMES = 56
 
 _CAPABILITIES = Capabilities(
     modes={
@@ -147,11 +150,20 @@ class H3(JobBackend):
         if "use_source_audio" in extras and "source_video" not in inputs:
             raise ValueError("extra_params.use_source_audio needs a source video")
         if extras.get("use_source_audio"):
-            source = videos.get("source_video")
-            length = source.duration if source else None
-            if length is not None and not 2 <= length <= 15:
+            if job["num_frames"] < _AUDIO_FRAMES:
                 raise ValueError(
-                    f"use_source_audio needs a source between 2 and 15 seconds (got {length:.1f}s)"
+                    f"use_source_audio needs at least {_AUDIO_FRAMES} output frames"
+                )
+            source = videos.get("source_video")
+            if source is None:
+                return
+            if not source.has_audio:
+                raise ValueError("use_source_audio: the source video has no audio track")
+            shortest = _AUDIO_FRAMES / 24
+            if source.duration is not None and not shortest <= source.duration <= 15:
+                raise ValueError(
+                    f"use_source_audio needs a source between {shortest:.2f} and 15 seconds "
+                    f"(got {source.duration:.1f}s)"
                 )
 
     def downloads(self, model: "ModelConfig", request: "JobRequest") -> list[Download]:

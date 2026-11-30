@@ -125,7 +125,17 @@ class MemoryManager:
             # means we only evict based on current usage, not projected).
             projected_gb = 0.0 if already_running else (model_cfg.memory_gb or 0.0)
 
-            jobs = self._reservations()
+            # A running video job cannot be stopped. If the model would not fit
+            # next to it even with every model gone that may be stopped, refuse
+            # before stopping any of them for nothing.
+            if not already_running and self._reservations():
+                loop = asyncio.get_running_loop()
+                reclaimable = 0.0
+                if model_cfg.may_evict:
+                    reclaimable = await loop.run_in_executor(
+                        None, self._reclaimable_gb, model_name, True
+                    )
+                await self._require_room_next_to_jobs(model_name, projected_gb, reclaimable)
 
             # Evict BEFORE starting the model.  Previously this ran after
             # _ensure_running, which meant the new model was already mid-load
@@ -136,7 +146,9 @@ class MemoryManager:
             # Eviction gives up quietly when nothing is left to stop. A running
             # video job cannot be stopped, so check explicitly that the model
             # fits next to it.
-            if jobs and not already_running:
+            # Asked again: eviction releases the lock while it waits, and a job
+            # may have been granted memory meanwhile.
+            if not already_running and self._reservations():
                 await self._require_room_next_to_jobs(model_name, projected_gb)
 
             if not model_cfg.may_evict and not already_running:
@@ -200,9 +212,11 @@ class MemoryManager:
         floor = self._cfg.min_free_memory_gb
         return floor <= 0 or available_gb - additional_gb >= floor
 
-    async def _require_room_next_to_jobs(self, name: str, projected_gb: float) -> None:
+    async def _require_room_next_to_jobs(
+        self, name: str, projected_gb: float, reclaimable_gb: float = 0.0
+    ) -> None:
         total_gb, available_gb = await self._usage()
-        if self._fits(total_gb, available_gb, projected_gb):
+        if self._fits(total_gb - reclaimable_gb, available_gb + reclaimable_gb, projected_gb):
             return
         held = ", ".join(
             f"video job {j.job_id} ({j.model}) holding {j.effective_gb:.0f} GB"
@@ -236,10 +250,10 @@ class MemoryManager:
                 log.info("Evicting '%s' to make room for a video job (%.0f GB)", victim, gb)
                 await self._stop_victim(victim)
 
-    def _reclaimable_gb(self) -> float:
-        """Memory held by all models a job may currently stop."""
+    def _reclaimable_gb(self, skip: str = "", busy_ok: bool = False) -> float:
+        """Memory held by all models that may currently be stopped."""
         pids = _load_pids()
-        return sum(_pid_rss_gb(pids[name]) for name in self._evictable())
+        return sum(_pid_rss_gb(pids[name]) for name in self._evictable(skip, busy_ok))
 
     async def _stop_victim(self, victim: str) -> None:
         loop = asyncio.get_running_loop()

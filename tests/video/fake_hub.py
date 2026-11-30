@@ -58,4 +58,5 @@ class FakeHub(Hub):
         return [
             sys.executable, "-c", _FETCH, str(self.root), self._name(d),
             behavior.read_text() if behavior.exists() else "ok",
+            "mlx_server.video.downloads",  # as in the real command line
         ]

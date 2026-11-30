@@ -57,6 +57,9 @@ _CAPABILITIES = Capabilities(
     max_references=5,  # source ids the model was trained on
     covering_inputs={"source_video"},
     extra_params={name: float for name in _FLAGS},
+    extra_ranges={
+        "omega_video": (0, 30), "omega_image": (0, 30), "omega_text": (0, 30), "eta": (0, 1),
+    },
 )
 
 

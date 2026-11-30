@@ -996,7 +996,8 @@ components:
             `direction` (extend).  Wan (mlxgen): `guidance_2`, `flow_shift`,
             `solver`, `low_ram`, `resize_mode` (crop|pad|resize),
             `conditioning_scale` (VACE).  Bernini: `reference_guidance`,
-            `source_guidance` (1.3B); `omega_video`, `omega_image`,
+            `source_guidance` (1.3B, whose edits take the picture size from the
+            source and need 25 frames or more above 12 steps); `omega_video`, `omega_image`,
             `omega_text`, `eta` (14B).  H3: `reuse`, `layers`, `core_reuse`,
             `token_reduction`, `ssd_streaming`, `int8_row_fc2`,
             `ref_image_size` (match|max), `use_source_audio`.
@@ -1080,6 +1081,9 @@ components:
               sized:
                 type: boolean
                 description: false if size and length come from the source video
+              size_from_source:
+                type: boolean
+                description: true if size/width/height must not be sent in this mode
         control_types: {type: array, items: {type: string}}
         size_multiple: {type: integer}
         max_pixels: {type: integer}

@@ -16,6 +16,8 @@ from pathlib import Path
 
 import psutil
 
+from .. import manager
+from ..backends import BACKENDS
 from .store import Job, JobStore
 
 logger = logging.getLogger("mlx_server.video")
@@ -27,9 +29,10 @@ def _runner_argv(job_dir: Path, lock_fd: int) -> list[str]:
     return [sys.executable, "-m", "mlx_server.video.runner", str(job_dir), "--lock-fd", str(lock_fd)]
 
 
-def _kill_group_of_job(pid_file: Path, job_dir: Path) -> None:
+def _kill_group_of_job(pid_file: Path, markers: tuple[str, ...]) -> None:
     """SIGKILL the process group recorded in `pid_file`, if it still belongs to
-    this job. Pids get reused, so a member must name the job directory."""
+    the job. Pids get reused, so a member's command line must carry one of the
+    `markers`."""
     try:
         pgid = int(pid_file.read_text())
     except (OSError, ValueError):
@@ -38,7 +41,7 @@ def _kill_group_of_job(pid_file: Path, job_dir: Path) -> None:
         try:
             if os.getpgid(proc.pid) != pgid:
                 continue
-            if any(str(job_dir) in arg for arg in proc.cmdline()):
+            if any(marker in arg for arg in proc.cmdline() for marker in markers):
                 os.killpg(pgid, signal.SIGKILL)
                 return
         except (psutil.Error, ProcessLookupError, PermissionError):
@@ -94,11 +97,13 @@ class Scheduler:
             self._settle(job_id)
 
     def stop_all(self, timeout: float = 30.0, model: str | None = None) -> list[str]:
-        """Cancel every running job (of `model`, if given) and wait for it.
-        Queued jobs stay queued."""
+        """Cancel every started job (of `model`, if given) and wait for it,
+        including one whose runner died unnoticed and may have left an engine
+        behind. Queued jobs stay queued."""
         running = [
             j.id for j in self._unfinished()
-            if self.store.is_running(j.id) and model in (None, j.request.model)
+            if model in (None, j.request.model)
+            and (j.state.status == "in_progress" or self.store.is_running(j.id))
         ]
         for job_id in running:
             self.store.request_cancel(job_id)
@@ -107,13 +112,25 @@ class Scheduler:
             time.sleep(0.1)
         for job_id in running:
             if self.store.is_running(job_id):
-                directory = self.store.job_dir(job_id)
-                _kill_group_of_job(directory / "engine.pgid", directory)
-                _kill_group_of_job(directory / "runner.pid", directory)
+                job = self.store.get(job_id)
+                if job is not None:
+                    self._kill_processes(job)
                 time.sleep(0.2)
             self._settle(job_id)
         self._children = [p for p in self._children if p.poll() is None]
         return running
+
+    def _kill_processes(self, job: Job) -> None:
+        """Stop whatever still runs for a job: the engine's process group, and
+        the runner's (installer and download children)."""
+        directory = self.store.job_dir(job.id)
+        _kill_group_of_job(directory / "engine.pgid", (str(directory),))
+        markers = [str(directory), "mlx_server.video.downloads"]
+        backend = BACKENDS.get(job.request.snapshot.get("backend", ""))
+        if backend is not None and backend.kind == "job":
+            # Only video engine envs: no model server runs from those.
+            markers.append(f"{manager.VENV_DIR / backend.env}{os.sep}")
+        _kill_group_of_job(directory / "runner.pid", tuple(markers))
 
     def _settle(self, job_id: str) -> None:
         """Close a job that has no runner but is not finished."""
@@ -125,7 +142,8 @@ class Scheduler:
             if job is None or job.finished:
                 return
             directory = self.store.job_dir(job_id)
-            _kill_group_of_job(directory / "engine.pgid", directory)
+            self._kill_processes(job)
+            self.store.clear_grant(job_id)
             if self.store.cancel_requested(job_id):
                 error = {"code": "cancelled", "message": "The job was cancelled."}
             else:

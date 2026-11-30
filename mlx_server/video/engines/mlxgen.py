@@ -7,9 +7,9 @@ tests/video/test_video_engine_envs.py parses real command lines).
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ...backend_base import JobBackend
 from .. import loras
@@ -34,6 +34,14 @@ PINNED = {
 _TUNABLES = {"seed", "negative_prompt", "guidance_scale", "num_inference_steps"}
 _RESIZE = ("crop", "pad", "resize")
 _A14B_EXTRAS = {"guidance_2": float, "flow_shift": float, "low_ram": bool, "resize_mode": _RESIZE}
+_RANGES = {
+    "guidance_2": (0, 30), "flow_shift": (0.01, 100), "conditioning_scale": (0, 10),
+    "reference_guidance": (0, 30), "source_guidance": (0, 30),
+}
+# mlx-gen refuses shorter Bernini clips above this many steps, after loading.
+_BERNINI_MIN_FRAMES = 25
+_BERNINI_SHORT_STEPS = 12
+_BERNINI_DEFAULT_STEPS = 40
 _EXPERTS = ("high_noise_transformer", "low_noise_transformer")
 
 
@@ -42,7 +50,8 @@ def _wan(**kw) -> Capabilities:
     kw.setdefault("default_seconds", 5)
     return Capabilities(
         default_fps=16, fps_range=(8, 30), integer_fps=True, size_multiple=16,
-        max_pixels=1280 * 720, frame_step=4, frame_offset=1, max_frames=161, **kw,
+        max_pixels=1280 * 720, frame_step=4, frame_offset=1, max_frames=161,
+        extra_ranges=_RANGES, **kw,
     )
 
 
@@ -86,8 +95,13 @@ _CAPABILITIES = {
     "bernini-1.3b": _wan(
         modes={
             "ref2v": ModeSpec(required={"reference_images"}),
-            "v2v": ModeSpec(required={"source_video"}, optional={"reference_images"}),
+            # The engine derives the picture size from the source (long edge at
+            # most 848) and never renders more frames than the source covers.
+            "v2v": ModeSpec(
+                required={"source_video"}, optional={"reference_images"}, canvas=False
+            ),
         },
+        covering_inputs={"source_video"},
         default_size="848x480",
         fields=_TUNABLES,
         max_references=8,
@@ -129,6 +143,25 @@ class MlxGen(JobBackend):
             if lora.high is None:
                 raise ValueError(f"LoRA {name!r}: Wan A14B needs a `high` and a `low` file")
 
+    def check_job(
+        self,
+        model: "ModelConfig",
+        job: Mapping[str, Any],
+        inputs: Set[str],
+        videos: Mapping[str, Any],
+    ) -> None:
+        resizable = {"first_frame", "source_video", "control_video"}
+        if "resize_mode" in job["extra_params"] and not inputs & resizable:
+            raise ValueError("extra_params.resize_mode needs an image or video to resize")
+        if model.video.family == "bernini-1.3b":
+            steps = job.get("num_inference_steps") or _BERNINI_DEFAULT_STEPS
+            if steps > _BERNINI_SHORT_STEPS and job["num_frames"] < _BERNINI_MIN_FRAMES:
+                raise ValueError(
+                    f"Bernini-R needs at least {_BERNINI_MIN_FRAMES} frames for more than "
+                    f"{_BERNINI_SHORT_STEPS} steps (this request has {job['num_frames']}): "
+                    "ask for a longer clip or use a longer source"
+                )
+
     def downloads(self, model: "ModelConfig", request: "JobRequest") -> list[Download]:
         weights = Download(model.source, PINNED.get(model.source))
         return [weights, *loras.downloads(model, request, PINNED)]
@@ -153,14 +186,14 @@ class MlxGen(JobBackend):
             "--model", model.source,
             f"--prompt={request.prompt}",
             "--output", str(output),
-            "--width", str(request.width),
-            "--height", str(request.height),
             "--frames", str(request.num_frames),
             "--fps", str(int(request.fps)),
             "--seed", str(request.seed),
             "--json-events",
             "--no-prompt-cache",  # keep prompt data inside the job
         ]
+        if request.width is not None:  # not for edits that keep the source size
+            argv += ["--width", str(request.width), "--height", str(request.height)]
         if request.negative_prompt is not None:
             argv.append(f"--negative-prompt={request.negative_prompt}")
         for value, flag in (

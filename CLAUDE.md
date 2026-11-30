@@ -236,7 +236,8 @@ under `~/.local/share/mlx/videos/<id>/`; there is no database.
 
 **`mlxgen` (mlx-gen 0.40.4: Wan 2.2 A14B, VACE 1.3B, Bernini-R 1.3B)** - the engine files in `video/engines/` encode
 limits read from the pinned release: A14B LoRAs need a high/low pair; `wan-t2v` v2v forces the `unipc` solver and
-takes only a still mask; VACE without a mask runs in `repaint` mode, which is how depth/pose/canny control works
+takes only a still mask; Bernini 1.3B edits ignore any requested size (hence `canvas=False`) and need 25+ frames above
+12 steps; VACE without a mask runs in `repaint` mode, which is how depth/pose/canny control works
 (inferred from its preprocessing, not documented upstream, unverified with weights); Bernini takes no LoRAs and treats
 the size as a target for video input. `--model` is the repo id (mlx-gen scans the cached snapshots itself).
 

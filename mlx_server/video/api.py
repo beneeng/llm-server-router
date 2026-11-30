@@ -128,6 +128,7 @@ def capability_object(model: ModelConfig) -> dict:
                 "optional": sorted(_CAPABILITY_NAME[i] for i in spec.optional),
                 "fields": sorted(caps.fields | spec.fields),
                 "sized": spec.sized,
+                "size_from_source": not (spec.sized and spec.canvas),
             }
             for name, spec in caps.modes.items()
         },

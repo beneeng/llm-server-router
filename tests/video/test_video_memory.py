@@ -257,3 +257,30 @@ def test_only_running_jobs_with_a_grant_reserve_memory(store, new_job):
 
     assert [(r.job_id, r.model, r.granted_gb) for r in found] == [(granted.id, "vid", 20)]
     assert found[0].footprint_gb > 0  # this test process stands in for the runner
+
+
+# ── a start that cannot succeed must not cost anyone anything ──────────────
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_nobody_is_evicted_for_a_model_that_cannot_fit_next_to_a_job(monkeypatch, busy):
+    m = Machine(monkeypatch, small=20, huge=86)
+    m.alive.pop("huge")
+    m.jobs = [_job(60, footprint=60)]
+    mgr = m.manager()
+    if busy:
+        mgr.mark_busy("small")
+    with pytest.raises(RuntimeError, match="video job"):
+        asyncio.run(asyncio.wait_for(mgr.ensure_model_ready("huge"), timeout=2))
+    assert m.stopped == [] and m.started == []
+
+
+def test_a_job_granted_while_eviction_runs_still_counts(monkeypatch):
+    """Eviction releases the lock while it waits for a busy model; a job can be
+    granted memory in that window."""
+    m = Machine(monkeypatch, old=30, new=30)
+    m.alive.pop("new")
+    mgr = m.manager(cap=55, floor=0)
+    mgr.before_stop = lambda name: m.jobs.append(_job(40))
+    with pytest.raises(RuntimeError, match="video job"):
+        _ensure(mgr, "new")
+    assert m.started == []

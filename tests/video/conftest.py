@@ -10,6 +10,7 @@ from fake_engine import FakeVideoBackend
 from mlx_server import manager
 from mlx_server.backends import BACKENDS
 from mlx_server.config import ModelConfig
+from mlx_server.video.media import VideoInfo
 from mlx_server.video.store import JobStore
 
 _FAKE_RUNNER = Path(__file__).with_name("fake_runner.py")
@@ -57,6 +58,13 @@ def new_job(fake_backend, store):
         )
 
     return create
+
+
+def clip(duration: float | None = 10.0, width: int = 768, height: int = 448,
+         fps: float | None = 24.0) -> VideoInfo:
+    """Facts about an uploaded video, as ffprobe would report them."""
+    frames = int(duration * fps) if duration is not None and fps else None
+    return VideoInfo(width, height, fps, frames, duration)
 
 
 def wait_for(predicate, timeout: float = 15.0, what: str = "condition"):

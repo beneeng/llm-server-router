@@ -645,3 +645,32 @@ models:
     memory_gb: 30
     video:
       family: bernini-1.3b
+
+  # ── LTX-2.5 22B (video with audio; start/end image, retake, extend, control)
+  # LTX-2.x Community License: free below USD 10M annual revenue.
+  # The weights and most Lightricks LoRAs are gated: accept the licence on
+  # Hugging Face once and run `hf auth login`. ~45 GB download; extra_params
+  # quality=high adds ~30 GB (dev transformer) for guidance and negative prompts.
+  - name: ltx-2.5
+    source: dgrauet/ltx-2.5-mlx-q8
+    backend: ltx
+    memory_gb: 60
+    video:
+      family: ltx-2.5
+      loras:
+        # Blender clay/blocking animation + styled first frame -> rendered shot.
+        layout-to-render:
+          path: "Lightricks/LTX-2.5-22b-IC-LoRA-Layout-To-Render:ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors"
+        # LTX-2.3 weights; Lightricks reuses them for 2.5 (untested here).
+        union-control:
+          path: "Lightricks/LTX-2.3-22b-IC-LoRA-Union-Control:ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"
+        # Editing IC-LoRAs for video-to-video: pass lora={"name": ...}.
+        day-to-night:
+          path: "Lightricks/LTX-2.5-22b-IC-LoRA-Day-To-Night:ltx-2.5-22b-ic-lora-day-to-night-0.9.safetensors"
+        water:
+          path: "Lightricks/LTX-2.5-22b-IC-LoRA-Water-Simulation:ltx-2.5-22b-ic-lora-water-simulation-0.9.safetensors"
+      control_loras:
+        layout: layout-to-render
+        depth: union-control
+        pose: union-control
+        canny: union-control

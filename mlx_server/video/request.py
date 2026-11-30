@@ -17,6 +17,7 @@ from .schema import Mode
 if TYPE_CHECKING:
     from ..config import ModelConfig
     from .capabilities import Capabilities, ModeSpec
+    from .media import VideoInfo
 
 _SIZING = ("size", "width", "height", "seconds", "num_frames", "fps")
 _TUNABLES = ("negative_prompt", "guidance_scale", "num_inference_steps", "strength", "seed")
@@ -107,7 +108,7 @@ def _sizing(
     model: "ModelConfig",
     caps: "Capabilities",
     fields: Mapping[str, Any],
-    durations: Mapping[str, float | None],
+    videos: Mapping[str, "VideoInfo"],
 ) -> dict:
     defaults = model.video.defaults
     if ("width" in fields) != ("height" in fields):
@@ -155,19 +156,20 @@ def _sizing(
                 f"({caps.max_frames / fps:.1f}s at {fps:g} fps)"
             )
     explicit = "num_frames" in fields or "seconds" in fields
-    known = {name for name, seconds in durations.items() if seconds is not None}
+    known = {name for name, info in videos.items() if info.duration is not None}
     for name in sorted(caps.covering_inputs & known):
-        available = math.floor(durations[name] * fps + 0.5)
+        length = videos[name].duration
+        available = math.floor(length * fps + 0.5)
         if frames <= available:
             continue
         shorter = caps.nearest_frames(available)
         if shorter > available:
             shorter -= caps.frame_step
         if shorter < caps.frame_offset or available < 1:
-            raise InvalidRequest(f"{_API_NAME[name]} is too short ({durations[name]:.2f}s)")
+            raise InvalidRequest(f"{_API_NAME[name]} is too short ({length:.2f}s)")
         if explicit:
             raise InvalidRequest(
-                f"{_API_NAME[name]} is {durations[name]:.2f}s long, but {frames} frames at "
+                f"{_API_NAME[name]} is {length:.2f}s long, but {frames} frames at "
                 f"{fps:g} fps need {frames / fps:.2f}s (at most {shorter} frames)"
             )
         frames = shorter  # nothing was asked for: follow the source
@@ -236,10 +238,11 @@ def build_job_fields(
     fields: Mapping[str, Any],
     inputs: Set[str],
     reference_count: int = 0,
-    durations: Mapping[str, float | None] | None = None,
+    videos: Mapping[str, "VideoInfo"] | None = None,
 ) -> dict[str, Any]:
     """`fields`: the scalar request fields; `inputs`: which media were supplied;
-    `durations`: for every supplied video input, its length (None: unknown)."""
+    `videos`: what is known about every supplied input that is a video."""
+    videos = videos or {}
     if unknown := set(fields) - SCALAR_FIELDS:
         raise InvalidRequest(
             f"Unknown field(s): {', '.join(sorted(unknown))}. "
@@ -262,12 +265,12 @@ def build_job_fields(
         raise InvalidRequest(
             f"Model '{model.name}' takes at most {caps.max_references} reference images"
         )
-    if "mask" in (durations or {}) and not caps.video_mask:
+    if "mask" in videos and not caps.video_mask:
         raise InvalidRequest(f"Model '{model.name}' takes a still image as mask, not a video")
     job: dict[str, Any] = {"mode": mode, "prompt": prompt}
 
     if spec.sized:
-        job.update(_sizing(model, caps, fields, durations or {}))
+        job.update(_sizing(model, caps, fields, videos))
     elif given := [f for f in _SIZING if f in fields]:
         raise InvalidRequest(
             f"Mode '{mode}' takes size and length from the source video; remove {', '.join(given)}"
@@ -322,4 +325,8 @@ def build_job_fields(
     job["extra_params"] = _extra_params(
         caps, fields.get("extra_params"), model.video.defaults.extra_params
     )
+    try:
+        model.resolve_backend().check_job(model, job, inputs, videos)
+    except ValueError as exc:
+        raise InvalidRequest(str(exc)) from None
     return job

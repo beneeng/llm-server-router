@@ -22,6 +22,7 @@ import threading
 import time
 import traceback
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from ..keepawake import hold as hold_awake
 from ..manager import ensure_backend_env
 from ..memory import _proc_rss_bytes
 from .downloads import Hub, PreflightError, preflight
-from .media import MediaError, probe, thumbnail
+from .media import MediaError, engine_path, probe, thumbnail
 from .store import Job, JobStore, write_atomic
 
 POLL_SECONDS = 0.5
@@ -215,6 +216,7 @@ class Runner:
         env = {
             **os.environ,
             "PYTHONUNBUFFERED": "1",
+            "PATH": engine_path(os.environ.get("PATH", os.defpath)),
             # Weights were fetched in their own stage; an engine must not start
             # a surprise download while holding the memory reservation.
             "HF_HUB_OFFLINE": "1",
@@ -230,7 +232,7 @@ class Runner:
         write_atomic(self.dir / "engine.pgid", str(engine.pid))
         self._engine = engine
         self._sample_memory()
-        tail = self._follow(engine, log)
+        tail = self._follow(engine, log, self.backend.progress_parser(self.job.request))
         code = engine.wait()
         if self.abort is not None:
             raise self.abort
@@ -240,7 +242,9 @@ class Runner:
                 f"The engine ended with exit code {code}:\n" + "\n".join(tail),
             )
 
-    def _follow(self, engine: subprocess.Popen, log) -> deque[str]:
+    def _follow(
+        self, engine: subprocess.Popen, log, parse: Callable[[str], float | None]
+    ) -> deque[str]:
         """Copy engine output to the log, publishing progress. Returns the tail."""
         tail: deque[str] = deque(maxlen=_TAIL_LINES)
         pending = b""
@@ -254,7 +258,7 @@ class Runner:
             # `pending` is parsed too: progress bars end their update with the
             # next one, not with a newline.
             for line in (*lines, pending):
-                percent = self.backend.parse_progress(line.decode(errors="replace"))
+                percent = parse(line.decode(errors="replace"))
                 if percent is None:
                     continue
                 value = min(int(percent), 99)  # 100 means the output was verified

@@ -125,6 +125,7 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `mtplx` | none (`mtplx serve` is launched directly) | `mtplx` → `~/.local/share/mlx/venvs/mtplx/` |
 | `omlx` | none (`omlx serve` is launched directly) | `omlx` → `~/.local/share/mlx/venvs/omlx/` |
 | `mlxgen` (video) | none (job: `mlxgen-generate-wan`) | `mlxgen` → `~/.local/share/mlx/venvs/mlxgen/` |
+| `ltx` (video) | none (job: `ltx-2-mlx`) | `ltx` → `~/.local/share/mlx/venvs/ltx/` |
 | `mlx-audio` | `mlx_audio_wrapper.py` | `audio` → `~/.local/share/mlx/venvs/audio/` |
 | `mflux` | `mflux_wrapper.py` | `image` → `~/.local/share/mlx/venvs/image/` |
 | `mflux2` | `mflux2_wrapper.py` | `image` → `~/.local/share/mlx/venvs/image/` |
@@ -236,6 +237,14 @@ limits read from the pinned release: A14B LoRAs need a high/low pair; `wan-t2v` 
 takes only a still mask; VACE without a mask runs in `repaint` mode, which is how depth/pose/canny control works
 (inferred from its preprocessing, not documented upstream, unverified with weights); Bernini takes no LoRAs and treats
 the size as a target for video input. `--model` is the repo id (mlx-gen scans the cached snapshots itself).
+
+**`ltx` (ltx-2-mlx v0.18.0, commit pinned: LTX-2.5)** - `--model` is the snapshot directory. Only the files the
+distilled pipelines need are downloaded (~45 GB); `quality=high` adds the dev transformer. The engine treats a pack as
+LTX-2.5 with its bundled Gemma only if `embedded_config.json` and `text_encoder*` are there, otherwise it tries to
+fetch a Gemma 3 online - keep them in `_BASE_FILES`. `retake`/`extend` render at the source size (multiple of 32; 64
+for a fast extend). `layout` control defaults to `--single-stage` because the engine's second stage does not apply the
+IC-LoRA yet (upstream PR #253, open on 2026-11-30; bump the pin and revisit the default once released). Unverified with
+weights: everything, in particular the 2.3 Union-Control LoRA on the 2.5 pack.
 
 ## API specification — keep in sync
 

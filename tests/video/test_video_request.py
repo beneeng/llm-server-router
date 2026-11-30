@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import clip
 from mlx_server.config import ModelConfig
 from mlx_server.video.request import InvalidRequest, build_job_fields
 
@@ -162,7 +163,7 @@ def test_json_numbers_are_accepted(model):
 def _v2v(model, duration, **fields):
     fields.setdefault("prompt", "a fox")
     return build_job_fields(
-        model, fields, {"source_video"}, durations={"source_video": duration}
+        model, fields, {"source_video"}, videos={"source_video": clip(duration)}
     )
 
 

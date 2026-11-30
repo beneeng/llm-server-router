@@ -220,3 +220,12 @@ def test_a_hanging_download_can_be_cancelled(store, new_job, launch, venvs):
 def test_completed_job_records_what_was_produced(store, new_job, launch):
     state = _run(store, launch, new_job())
     assert (state.output.width, state.output.height, state.output.frames) == (64, 48, 8)
+
+
+def test_engines_find_ffmpeg_even_with_a_minimal_path():
+    """A launchd-started router has no Homebrew in PATH, and engines call ffmpeg."""
+    from mlx_server.video.media import engine_path
+
+    assert engine_path("/usr/bin:/bin").split(":")[:2] == ["/usr/bin", "/bin"]
+    assert "/opt/homebrew/bin" in engine_path("/usr/bin:/bin").split(":")
+    assert engine_path("/opt/homebrew/bin:/bin") == "/opt/homebrew/bin:/bin"

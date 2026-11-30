@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import IO, TYPE_CHECKING
+from typing import IO, TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping, Set
 
     from .config import ModelConfig
     from .video.capabilities import Capabilities
     from .video.downloads import Download
+    from .video.media import VideoInfo
     from .video.schema import JobRequest
 
 
@@ -141,6 +142,17 @@ class JobBackend(Backend):
         if (video.default_loras or video.control_loras) and "loras" not in supported:
             raise ValueError("this model does not support LoRAs")
 
+    def check_job(
+        self,
+        model: "ModelConfig",
+        job: "Mapping[str, Any]",
+        inputs: "Set[str]",
+        videos: "Mapping[str, VideoInfo]",
+    ) -> None:
+        """Rules that span several request fields or concern the source media,
+        checked at submit. `job` holds the validated fields. Raise ValueError to
+        refuse."""
+
     def downloads(self, model: "ModelConfig", request: "JobRequest") -> "list[Download]":
         """Everything that must be on disk before this job can run."""
         return []
@@ -160,6 +172,11 @@ class JobBackend(Backend):
     def parse_progress(self, line: str) -> float | None:
         """Overall percentage reported by one line of engine output, if any."""
         return None
+
+    def progress_parser(self, request: "JobRequest") -> "Callable[[str], float | None]":
+        """The line parser for one run. Override if progress needs state, e.g.
+        several stages that each count from zero."""
+        return self.parse_progress
 
     # ── environment ────────────────────────────────────────────────────────
 

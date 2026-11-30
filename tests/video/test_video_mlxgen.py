@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from conftest import clip
 from mlx_server.backends import BACKENDS
 from mlx_server.config import ModelConfig
 from mlx_server.video.downloads import Download
@@ -119,7 +120,7 @@ def test_only_vace_takes_a_video_mask(family, accepted):
     m = model(family)
     build = lambda: build_job_fields(  # noqa: E731
         m, {"prompt": "x", "num_frames": 17}, {"source_video", "mask"},
-        durations={"source_video": 10.0, "mask": 10.0},
+        videos={"source_video": clip(), "mask": clip()},
     )
     if accepted:
         assert build()["mode"] == "v2v"
@@ -132,7 +133,7 @@ def test_vace_video_mask_must_cover_the_clip():
     with pytest.raises(InvalidRequest, match="mask"):
         build_job_fields(
             model("wan-vace"), {"prompt": "x", "num_frames": 33}, {"source_video", "mask"},
-            durations={"source_video": 10.0, "mask": 0.5},
+            videos={"source_video": clip(), "mask": clip(0.5)},
         )
 
 

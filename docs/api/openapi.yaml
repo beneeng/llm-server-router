@@ -988,7 +988,15 @@ components:
               items: {type: object}
         extra_params:
           type: object
-          description: Engine-specific options listed in the capabilities
+          description: >
+            Engine-specific options listed in the capabilities.  LTX:
+            `quality` (fast|high), `topology` (two-stage|single-stage|
+            upsample-only, control and v2v), `low_ram`, `stage2_steps`,
+            `start_seconds` + `end_seconds` (retake), `extend_seconds` +
+            `direction` (extend).  Wan (mlxgen): `guidance_2`, `flow_shift`,
+            `solver`, `low_ram`, `resize_mode` (crop|pad|resize),
+            `conditioning_scale` (VACE).  Bernini: `reference_guidance`,
+            `source_guidance`.
 
     VideoObject:
       type: object

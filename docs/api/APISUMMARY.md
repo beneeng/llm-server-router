@@ -171,6 +171,14 @@ curl -X DELETE http://localhost:6300/v1/videos/video_ID             # cancel and
 
 Not every model supports every mode; unsupported fields are rejected with 400.
 
+| Model family | Modes | Notes |
+|---|---|---|
+| LTX-2.5 | t2v, i2v, flf2v, control (layout/depth/pose/canny), v2v (needs an IC-LoRA), retake, extend | Audio included. `retake`: `extra_params` `start_seconds`/`end_seconds`; `extend`: `extend_seconds`. Source of retake/extend: sides multiple of 32 (fast extend 64). Negative prompt and guidance need `quality=high` |
+| Wan 2.2 A14B i2v | i2v, flf2v | end frame experimental |
+| Wan 2.2 A14B t2v | t2v, v2v (`strength`, still-image mask) | |
+| Wan VACE 1.3B | t2v, ref2v, v2v (mask: image or video), control (depth/pose/canny) | |
+| Bernini-R 1.3B | ref2v, v2v (+ references) | edits a video by instruction |
+
 Job: `status` = `queued` → `in_progress` → `completed` | `failed`; `stage` says what an in-progress job does
 (`provisioning`, `downloading`, `waiting_memory`, `generating`, `postprocessing`); `error` = `{code, message}`.
 One job runs at a time. The first job of a model installs its engine env and downloads its weights, which can take

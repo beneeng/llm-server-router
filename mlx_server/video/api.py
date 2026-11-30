@@ -154,8 +154,8 @@ def _check_origin(request: Request) -> None:
         raise ApiError(403, f"Cross-origin requests are not allowed (origin {origin})", "forbidden")
 
 
-def _classify(field: str, path: Path) -> tuple[str, str, float | None]:
-    """(media kind, file suffix, duration) from the content of an upload."""
+def _classify(field: str, path: Path) -> tuple[str, str, VideoInfo]:
+    """(media kind, file suffix, media facts) from the content of an upload."""
     try:
         info: VideoInfo = probe(path)
     except MediaError:
@@ -175,30 +175,30 @@ def _classify(field: str, path: Path) -> tuple[str, str, float | None]:
         raise ApiError(400, f"{field} must be {' or '.join(accepted)}, got a {kind}")
     if info.width * info.height > _MAX_PIXELS or (info.duration or 0) > _MAX_INPUT_SECONDS:
         raise ApiError(400, f"{field}: media is too large (resolution or duration)")
-    return kind, suffix, info.duration
+    return kind, suffix, info
 
 
 def _store_upload(
     field: str, upload: UploadFile, directory: Path, index: int
-) -> tuple[str, Path, str, float | None]:
+) -> tuple[str, Path, str, VideoInfo]:
     """Copy an upload to disk. Returns (job input name, path, media kind,
-    duration)."""
+    media facts)."""
     path = directory / f"{field}_{index}"
     with path.open("wb") as out:
         upload.file.seek(0)
         while chunk := upload.file.read(1 << 20):
             out.write(chunk)
-    kind, suffix, duration = _classify(field, path)
+    kind, suffix, info = _classify(field, path)
     named = path.with_name(path.name + suffix)
     path.rename(named)
     name = _UPLOADS[field][0] or ("first_frame" if kind == "image" else "source_video")
-    return name, named, kind, duration
+    return name, named, kind, info
 
 
 async def _read_body(
     request: Request, directory: Path
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, float | None]]:
-    """(scalar fields, input name → path or list of paths, video input → length)."""
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, VideoInfo]]:
+    """(scalar fields, input name → path or list of paths, facts per video input)."""
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type == "application/json":
         try:
@@ -219,7 +219,7 @@ async def _read_body(
         raise ApiError(400, f"Invalid multipart body: {exc.detail}") from None
     fields: dict[str, Any] = {}
     inputs: dict[str, Any] = {}
-    durations: dict[str, float | None] = {}
+    videos: dict[str, VideoInfo] = {}
     try:
         for index, (name, value) in enumerate(form.multi_items()):
             if not isinstance(value, UploadFile):
@@ -233,11 +233,11 @@ async def _read_body(
                 raise ApiError(
                     400, f"Unknown file field {name!r}. Supported: {', '.join(_UPLOADS)}"
                 )
-            key, path, kind, duration = await run_in_threadpool(
+            key, path, kind, info = await run_in_threadpool(
                 _store_upload, name, value, directory, index
             )
             if kind == "video":
-                durations[key] = duration
+                videos[key] = info
             if name == "input_references":
                 inputs.setdefault(key, []).append(path)
             elif key in inputs:
@@ -246,7 +246,7 @@ async def _read_body(
                 inputs[key] = path
     finally:
         await form.close()
-    return fields, inputs, durations
+    return fields, inputs, videos
 
 
 def build_router(
@@ -301,13 +301,13 @@ def build_router(
         store.root.mkdir(parents=True, exist_ok=True)
         # Same filesystem as the jobs, so accepted uploads are simply moved.
         with tempfile.TemporaryDirectory(prefix=".tmp-upload-", dir=store.root) as tmp:
-            fields, inputs, durations = await _read_body(request, Path(tmp))
+            fields, inputs, videos = await _read_body(request, Path(tmp))
             model = video_model(fields.pop("model", None))
             try:
                 job_fields = build_job_fields(
                     model, fields, set(inputs),
                     reference_count=len(inputs.get("reference_images", [])),
-                    durations=durations,
+                    videos=videos,
                 )
             except InvalidRequest as exc:
                 raise ApiError(400, str(exc)) from None

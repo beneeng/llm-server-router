@@ -3,6 +3,7 @@ only, so a crafted media file cannot make ffmpeg fetch anything else."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -24,13 +25,30 @@ class VideoInfo:
     duration: float | None
     format_name: str = ""
 
+    def frame_count(self) -> int | None:
+        """Frames in the video; estimated for containers that do not say."""
+        if self.frames:
+            return self.frames
+        if self.duration is not None and self.fps:
+            return round(self.duration * self.fps)
+        return None
+
+
+# A launchd-started router has a minimal PATH without Homebrew.
+_HOMEBREW = "/opt/homebrew/bin"
+
+
+def engine_path(path: str) -> str:
+    """The PATH for engine processes, which call ffmpeg themselves."""
+    entries = path.split(os.pathsep)
+    return path if _HOMEBREW in entries else os.pathsep.join([*entries, _HOMEBREW])
+
 
 def _tool(name: str) -> str:
     found = shutil.which(name)
     if found:
         return found
-    # A launchd-started router has a minimal PATH without Homebrew.
-    homebrew = Path("/opt/homebrew/bin") / name
+    homebrew = Path(_HOMEBREW) / name
     if homebrew.exists():
         return str(homebrew)
     raise MediaError(f"{name} not found; install it with `brew install ffmpeg`")

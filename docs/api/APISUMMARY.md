@@ -185,7 +185,21 @@ Job: `status` = `queued` → `in_progress` → `completed` | `failed`; `stage` s
 One job runs at a time. The first job of a model installs its engine env and downloads its weights, which can take
 hours. Finished jobs are deleted after `video_ttl_hours` (default 168).
 
-**3D scene to video:** `scripts/previz_to_video.py` renders a Blender scene (clay + depth pass,
+### Control mode and 3D scenes
+
+There is no separate 3D mode. `control` takes a **control video** that fixes camera, layout and motion, and the prompt
+(plus a start image) decides the look. The video is used **as sent**: nothing extracts depth, pose or edges from
+ordinary footage, so send the map matching `control_type`. Where it comes from (Blender, Unreal, another tool) does not
+matter to the API.
+
+| `control_type` | Send | LTX-2.5 | Wan VACE 1.3B |
+|---|---|---|---|
+| `layout` | grey clay/blocking animation | yes, needs a styled start image | no |
+| `depth` | depth video, near = white | yes | yes |
+| `pose` / `canny` | skeleton / edge video | yes | yes |
+| start image field | | `input_reference` (optional) | not possible; give looks via `input_references` |
+
+**3D scene to video** is a client-side helper on top of this: `scripts/previz_to_video.py` renders a Blender scene (clay + depth pass,
 `tools/blender/render_passes.py`), restyles the first frame through `/v1/images/edits` (`edit_mode: true`) and submits
 a `control` job:
 

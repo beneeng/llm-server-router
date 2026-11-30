@@ -949,7 +949,11 @@ components:
         control_reference:
           type: string
           format: binary
-          description: Control video (e.g. a depth pass or a clay animation).
+          description: >
+            Control video for `control` mode, fixing camera, layout and motion
+            (e.g. a depth pass or a clay animation).  Used as sent: no depth,
+            pose or edge maps are extracted from ordinary footage, so it must
+            already match control_type.
         control_type:
           type: string
           enum: [layout, depth, pose, canny]

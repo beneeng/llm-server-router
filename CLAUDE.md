@@ -126,6 +126,7 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `omlx` | none (`omlx serve` is launched directly) | `omlx` → `~/.local/share/mlx/venvs/omlx/` |
 | `mlxgen` (video) | none (job: `mlxgen-generate-wan`) | `mlxgen` → `~/.local/share/mlx/venvs/mlxgen/` |
 | `ltx` (video) | none (job: `ltx-2-mlx`) | `ltx` → `~/.local/share/mlx/venvs/ltx/` |
+| `bernini` (video) | job: `video/engines/bernini_main.py` | `bernini` → `~/.local/share/mlx/venvs/bernini/` |
 | `mlx-audio` | `mlx_audio_wrapper.py` | `audio` → `~/.local/share/mlx/venvs/audio/` |
 | `mflux` | `mflux_wrapper.py` | `image` → `~/.local/share/mlx/venvs/image/` |
 | `mflux2` | `mflux2_wrapper.py` | `image` → `~/.local/share/mlx/venvs/image/` |
@@ -245,6 +246,14 @@ fetch a Gemma 3 online - keep them in `_BASE_FILES`. `retake`/`extend` render at
 for a fast extend). `layout` control defaults to `--single-stage` because the engine's second stage does not apply the
 IC-LoRA yet (upstream PR #253, open on 2026-11-30; bump the pin and revisit the default once released). Unverified with
 weights: everything, in particular the 2.3 Union-Control LoRA on the 2.5 pack.
+
+**`bernini` (bernini-r-mlx + mlx-video, both commit pinned: Bernini-R 14B int4)** - no upstream CLI, so
+`engines/bernini_main.py` wraps the Python functions inside the engine env (keep it free of `mlx_server` imports). It
+works around two upstream defects: editing paths load the experts with `quantization=None` and `strict=False`, so int4
+packs would silently produce garbage (the loader is wrapped to pass the quantization and compare weight names), and a
+source video would be sampled across its whole length (it is cut to the requested frames at 16 fps first). Progress
+comes from a wrapped scheduler step. Re-check all three on a pin bump. `google/umt5-xxl` is fetched unpinned
+(tokenizer files only) because the engine looks it up by name on the default branch.
 
 ## API specification — keep in sync
 

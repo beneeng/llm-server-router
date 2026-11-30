@@ -15,6 +15,7 @@ import pytest
 
 from mlx_server import manager
 from mlx_server.backends import BACKENDS
+import test_video_bernini as bernini
 import test_video_ltx as ltx
 from test_video_mlxgen import LIGHTNING, model, request
 
@@ -168,3 +169,79 @@ def test_ltx_accepts_our_command_line(case, job_dir):
     # The engine got as far as reading the (hollow) pack: either its tokenizer
     # files or its weights are what it cannot load.
     assert str(pack) in last or "slow tokenizer" in last, output[-3000:]
+
+
+# ── bernini ────────────────────────────────────────────────────────────────
+
+BERNINI_CASES = {
+    "ref2v": ((), {"refs": 2, "negative_prompt": "blur", "extra_params": {"eta": 0.4}}),
+    "v2v": (("source_video",), {"num_inference_steps": 8}),
+    "rv2v": (("source_video",), {"refs": 1, "extra_params": {"omega_video": 2.0}}),
+}
+
+
+@pytest.mark.parametrize("case", BERNINI_CASES)
+def test_bernini_wrapper_reaches_the_weights(case, job_dir):
+    inputs, fields = BERNINI_CASES[case]
+    job = bernini.request(inputs, **dict(fields))
+    pack = job_dir / "pack"
+    pack.mkdir()
+    repos = {bernini.REPO: pack, "google/umt5-xxl": job_dir}
+
+    output, last = _run(
+        BACKENDS["bernini"].command(job.model_entry(), job, job_dir, job_dir / "output.mp4", repos),
+        job_dir,
+    )
+
+    assert "usage:" not in output, output[-3000:]
+    # Media was prepared, the engine imported, and the first weight file is missing.
+    assert "[bernini] loading engine" in output, output[-3000:]
+    assert "high_noise_model.safetensors" in last, output[-3000:]
+
+
+_LOADER_CHECK = '''
+import sys
+from pathlib import Path
+sys.path.append(sys.argv[1])
+import bernini_main
+import mlx.core as mx
+import mlx.nn as nn
+from mlx.utils import tree_flatten
+from mlx_video.models.wan_2 import utils
+from mlx_video.models.wan_2.config import WanModelConfig
+from mlx_video.models.wan_2.convert import _quantize_predicate
+from mlx_video.models.wan_2.wan_2 import WanModel
+
+config = WanModelConfig.wan22_t2v_14b()
+config.dim, config.ffn_dim, config.num_heads, config.num_layers = 192, 256, 4, 2
+config.text_dim = 64
+quant = {"bits": 4, "group_size": 64}
+model = WanModel(config)
+nn.quantize(model, class_predicate=_quantize_predicate, **quant)
+path = Path(sys.argv[2]) / "expert.safetensors"
+mx.save_safetensors(str(path), {k: v for k, v in tree_flatten(model.parameters()) if k != "freqs"})
+
+bernini_main.checked_loader(utils.load_wan_model, quant)(path, config, None)
+print("quantized pack loads")
+try:
+    bernini_main.checked_loader(utils.load_wan_model, None)(path, config, None)
+except Exception as exc:
+    print("without quantization:", type(exc).__name__)
+else:
+    sys.exit("loading a quantized pack into a plain model was not refused")
+'''
+
+
+def test_bernini_loader_against_the_real_model_class(tmp_path):
+    script = tmp_path / "check.py"
+    script.write_text(_LOADER_CHECK)
+    engines = Path(manager.__file__).parent / "video" / "engines"
+
+    result = subprocess.run(
+        [BACKENDS["bernini"].python(), "-P", str(script), str(engines), str(tmp_path)],
+        capture_output=True, text=True, cwd=tmp_path, timeout=600,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "quantized pack loads" in result.stdout
+    assert "without quantization" in result.stdout

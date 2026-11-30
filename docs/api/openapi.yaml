@@ -996,7 +996,8 @@ components:
             `direction` (extend).  Wan (mlxgen): `guidance_2`, `flow_shift`,
             `solver`, `low_ram`, `resize_mode` (crop|pad|resize),
             `conditioning_scale` (VACE).  Bernini: `reference_guidance`,
-            `source_guidance`.
+            `source_guidance` (1.3B); `omega_video`, `omega_image`,
+            `omega_text`, `eta` (14B).
 
     VideoObject:
       type: object

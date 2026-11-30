@@ -674,3 +674,14 @@ models:
         depth: union-control
         pose: union-control
         canny: union-control
+
+  # ── Bernini-R 14B int4 (edit a video by instruction, reference images) ────
+  # ~29 GB download plus a small tokenizer, Apache 2.0. A young port: if it
+  # misbehaves, compare with bernini-r-1.3b. 16 fps, at most 81 frames; the
+  # default 40 steps are slow, num_inference_steps lowers them.
+  - name: bernini-r-14b
+    source: mlx-community/Bernini-R-int4
+    backend: bernini
+    memory_gb: 40
+    video:
+      family: bernini-14b

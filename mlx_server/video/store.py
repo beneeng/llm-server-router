@@ -135,11 +135,15 @@ class JobStore:
         except (OSError, ValidationError):
             return None
 
-    def list(self) -> list[Job]:
-        """All jobs, oldest first."""
+    def ids(self) -> list[str]:
+        """Names of the job directories, without reading them."""
         if not self.root.exists():
             return []
-        jobs = [j for p in self.root.iterdir() if (j := self.get(p.name)) is not None]
+        return [p.name for p in self.root.iterdir() if _ID.fullmatch(p.name)]
+
+    def list(self) -> list[Job]:
+        """All jobs, oldest first."""
+        jobs = [j for i in self.ids() if (j := self.get(i)) is not None]
         return sorted(jobs, key=lambda j: (j.request.created_at, j.id))
 
     def update(self, job_id: str, **changes: Any) -> JobState:

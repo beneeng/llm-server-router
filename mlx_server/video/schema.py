@@ -72,6 +72,16 @@ class JobError(BaseModel):
     message: str
 
 
+class JobOutput(BaseModel):
+    """What the finished video actually is."""
+
+    width: int
+    height: int
+    fps: float | None = None
+    frames: int | None = None
+    duration: float | None = None
+
+
 class JobState(BaseModel):
     status: Status = "queued"
     stage: Stage | None = None
@@ -80,3 +90,4 @@ class JobState(BaseModel):
     started_at: float | None = None
     completed_at: float | None = None
     peak_memory_gb: float | None = None
+    output: JobOutput | None = None

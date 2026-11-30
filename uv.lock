@@ -1095,6 +1095,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "huggingface-hub" },
     { name = "iniconfig" },
     { name = "mlx-lm" },
     { name = "mlx-vlm" },
@@ -1103,6 +1104,7 @@ dependencies = [
     { name = "psutil" },
     { name = "pydantic" },
     { name = "pytest" },
+    { name = "python-multipart" },
     { name = "pyyaml" },
     { name = "rich" },
     { name = "typer" },
@@ -1113,6 +1115,7 @@ dependencies = [
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "huggingface-hub", specifier = ">=1.0" },
     { name = "iniconfig", specifier = ">=2.3.0" },
     { name = "mlx-lm", specifier = ">=0.31.3" },
     { name = "mlx-vlm", specifier = "==0.7.12" },
@@ -1121,6 +1124,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pytest", specifier = ">=9.0.3" },
+    { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.0" },
     { name = "typer", specifier = ">=0.12" },

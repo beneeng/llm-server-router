@@ -3,7 +3,9 @@ info:
   title: MLX Router API
   description: >
     Reverse proxy that routes requests to local MLX model backends
-    (LLM, VLM, TTS, STT, Image Generation).  Each model runs as a
+    (LLM, VLM, TTS, STT, Image Generation) and generates video as
+    asynchronous jobs (`/v1/videos`, handled by the router itself - the
+    request flow below does not apply to them).  Each server model runs as a
     separate subprocess on ports 6301+; the router on port 6300
     extracts the `model` field, injects config defaults, rewrites
     the alias to the backend source name, applies backend-specific
@@ -41,6 +43,8 @@ info:
     - mlx_server/dashboard.py
     - mlx_server/metrics_store.py
     - mlx_server/metrics_poller.py
+    - mlx_server/video/api.py
+    - mlx_server/video/request.py
 
 servers:
   - url: http://localhost:6300
@@ -99,6 +103,7 @@ paths:
       **Error responses:**
         - 400: `model` field is missing
         - 400: image content sent to text-only model
+        - 400: `model` is a video model (use `/v1/videos`)
         - 404: `model` does not match any configured alias
         - 503: backend failed to start or is unreachable
 
@@ -673,6 +678,186 @@ paths:
         "400":
           $ref: "#/components/responses/ApiError"
 
+  # ─────────────────────────────── Video jobs ───────────────────────────────
+
+  /v1/videos:
+    post:
+      operationId: createVideo
+      summary: Submit a video generation job
+      description: >
+        Asynchronous: returns a job in status `queued`; poll it and download the
+        result when `completed`.  The shape follows the OpenAI Videos API
+        (shut down by OpenAI on 2026-09-24, still the common form among
+        self-hosted servers); extension fields are named like vLLM-Omni's
+        where it has them.  `last_frame`, `strength` and `mode` are ours.
+
+        Jobs run one at a time, oldest first.  Missing weights are downloaded by
+        the job before it starts; disk space and repository access are checked
+        already at submit.  Nothing is ignored silently: a field or input the
+        model cannot honour is a 400.  Which modes, inputs, sizes and LoRAs a
+        model supports is listed by `GET /v1/videos/capabilities`.
+
+        Send media as multipart file parts (file paths and URLs are not
+        accepted).  The media type is detected from the content: png, jpeg or
+        webp images; mp4, mov, webm or mkv videos.  A `Content-Length` header is
+        required.  Requests with an `Origin` header that does not match `Host`
+        are refused.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/VideoCreateRequest"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VideoCreateRequest"
+      responses:
+        "200":
+          description: The queued job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VideoObject"
+        "400":
+          description: >
+            Invalid or unsupported field, input or media; not a video model; or
+            the model needs more memory than `max_total_memory_gb`
+        "403":
+          description: "Cross-origin request, or a gated Hugging Face repo (`type: gated`)"
+        "404":
+          description: "Unknown model, or a repo or revision that does not exist (`type: not_found` is then a 400)"
+        "411":
+          description: Content-Length missing
+        "413":
+          description: Body larger than `video_upload_limit_mb`
+        "415":
+          description: Neither multipart/form-data nor application/json
+        "429":
+          description: "`video_max_queued` jobs are already unfinished (`type: queue_full`)"
+        "503":
+          description: "Missing weights and Hugging Face cannot be reached (`type: unavailable`)"
+        "507":
+          description: "Not enough disk space for the downloads plus reserve (`type: insufficient_disk`)"
+    get:
+      operationId: listVideos
+      summary: List video jobs
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: order
+          in: query
+          description: By creation time
+          schema: {type: string, enum: [asc, desc], default: desc}
+        - name: after
+          in: query
+          description: Id of the last job of the previous page
+          schema: {type: string}
+      responses:
+        "200":
+          description: A page of jobs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VideoList"
+        "400":
+          description: Invalid parameter or unknown `after` id
+
+  /v1/videos/capabilities:
+    get:
+      operationId: videoCapabilities
+      summary: What each video model can do
+      parameters:
+        - name: model
+          in: query
+          description: Return only this model's capabilities (as a single object)
+          schema: {type: string}
+      responses:
+        "200":
+          description: One capability object, or a list of them
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/VideoCapabilities"
+                  - type: object
+                    properties:
+                      object: {type: string, example: list}
+                      data:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/VideoCapabilities"
+        "400":
+          description: Not a video model
+        "404":
+          description: Unknown model
+
+  /v1/videos/{video_id}:
+    parameters:
+      - name: video_id
+        in: path
+        required: true
+        schema: {type: string, example: video_3f2b0c9d8e7a4b1c9d0e1f2a3b4c5d6e}
+    get:
+      operationId: retrieveVideo
+      summary: Job status
+      responses:
+        "200":
+          description: The job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VideoObject"
+        "404":
+          description: Unknown or expired job
+    delete:
+      operationId: deleteVideo
+      summary: Cancel (if running) and delete a job with its files
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  object: {type: string, example: video.deleted}
+                  deleted: {type: boolean}
+        "403":
+          description: Cross-origin request
+        "404":
+          description: Unknown job
+        "409":
+          description: The job is still stopping; retry
+
+  /v1/videos/{video_id}/content:
+    get:
+      operationId: downloadVideo
+      summary: Download the result of a completed job
+      parameters:
+        - name: video_id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: variant
+          in: query
+          schema: {type: string, enum: [video, thumbnail], default: video}
+      responses:
+        "200":
+          description: The file
+          content:
+            video/mp4:
+              schema: {type: string, format: binary}
+            image/jpeg:
+              schema: {type: string, format: binary}
+        "400":
+          description: Unknown variant
+        "404":
+          description: Unknown job, or the variant does not exist
+        "409":
+          description: The job is not completed
+
   # ────────────────────────── Health (per-backend) ──────────────────────────
 
   /:
@@ -729,6 +914,180 @@ components:
               description: HTTP status code (present for backend errors)
       required:
         - error
+
+    # ─────────────── Video ───────────────
+    VideoCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [model, prompt]
+      properties:
+        model: {type: string, description: Alias of a video model}
+        prompt: {type: string, maxLength: 20000}
+        mode:
+          type: string
+          enum: [t2v, i2v, flf2v, v2v, ref2v, control, retake, extend]
+          description: >
+            Optional; derived from the inputs: control_reference → control;
+            a video input_reference or mask → v2v; image input_reference →
+            i2v, or flf2v with last_frame; input_references → ref2v; none →
+            t2v.  `retake` and `extend` must be set explicitly.
+        input_reference:
+          type: string
+          format: binary
+          description: "Image: first frame.  Video: source video.  multipart only."
+        last_frame:
+          type: string
+          format: binary
+          description: End image (extension).  multipart only.
+        input_references:
+          type: array
+          items: {type: string, format: binary}
+          description: Reference images, repeat the part.  multipart only.
+        control_reference:
+          type: string
+          format: binary
+          description: Control video (e.g. a depth pass or a clay animation).
+        control_type:
+          type: string
+          enum: [layout, depth, pose, canny]
+          description: Required with control_reference
+        mask_reference:
+          type: string
+          format: binary
+          description: Image or video mask for masked video-to-video
+        seconds:
+          type: number
+          description: >
+            Clip length; rounded to the model's nearest valid frame count (the
+            job reports the actual value).  Not together with num_frames.
+        num_frames: {type: integer, description: Must lie on the model's frame grid}
+        size: {type: string, example: 768x448, description: WIDTHxHEIGHT}
+        width: {type: integer, description: With height, instead of size}
+        height: {type: integer}
+        fps: {type: number}
+        seed: {type: integer, minimum: 0, description: Random and reported if omitted}
+        num_inference_steps: {type: integer, minimum: 1, maximum: 200}
+        guidance_scale: {type: number, minimum: 0, maximum: 30}
+        negative_prompt: {type: string}
+        strength: {type: number, minimum: 0.01, maximum: 1}
+        lora:
+          description: >
+            `{"name": "...", "scale": 1.0}` or a list of those (a JSON string in
+            multipart).  Names are declared per model in models.yaml; the
+            model's default_loras always apply and can only be rescaled.
+          oneOf:
+            - type: object
+              required: [name]
+              properties:
+                name: {type: string}
+                scale: {type: number, minimum: -10, maximum: 10}
+            - type: array
+              items: {type: object}
+        extra_params:
+          type: object
+          description: Engine-specific options listed in the capabilities
+
+    VideoObject:
+      type: object
+      properties:
+        id: {type: string}
+        object: {type: string, example: video}
+        model: {type: string}
+        status: {type: string, enum: [queued, in_progress, completed, failed]}
+        progress: {type: integer, minimum: 0, maximum: 100}
+        stage:
+          type: [string, "null"]
+          enum: [provisioning, downloading, waiting_memory, generating, postprocessing, null]
+          description: What an in_progress job is doing (extension)
+        mode: {type: string}
+        prompt: {type: string}
+        seconds: {type: [string, "null"], example: "5.042"}
+        size: {type: [string, "null"], example: 768x448}
+        fps: {type: [number, "null"]}
+        num_frames: {type: [integer, "null"]}
+        seed: {type: [integer, "null"]}
+        error:
+          type: [object, "null"]
+          properties:
+            code:
+              type: string
+              enum:
+                - cancelled
+                - provisioning_failed
+                - download_failed
+                - insufficient_disk
+                - memory_timeout
+                - engine_failed
+                - invalid_output
+                - stalled
+                - timeout
+                - runner_died
+                - internal_error
+            message: {type: string}
+        created_at: {type: integer}
+        completed_at: {type: [integer, "null"]}
+        expires_at:
+          type: [integer, "null"]
+          description: When a finished job and its files are deleted
+
+    VideoList:
+      type: object
+      properties:
+        object: {type: string, example: list}
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/VideoObject"
+        first_id: {type: [string, "null"]}
+        last_id: {type: [string, "null"]}
+        has_more: {type: boolean}
+
+    VideoCapabilities:
+      type: object
+      properties:
+        model: {type: string}
+        object: {type: string, example: video.capabilities}
+        backend: {type: string}
+        family: {type: string}
+        memory_gb: {type: number}
+        modes:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              required:
+                type: array
+                items: {type: string, example: "input_reference:image"}
+              optional: {type: array, items: {type: string}}
+              fields:
+                type: array
+                items: {type: string}
+                description: Tunables accepted in this mode
+              sized:
+                type: boolean
+                description: false if size and length come from the source video
+        control_types: {type: array, items: {type: string}}
+        size_multiple: {type: integer}
+        max_pixels: {type: integer}
+        default_size: {type: string}
+        default_seconds: {type: number}
+        default_fps: {type: number}
+        fps_range:
+          type: [array, "null"]
+          items: {type: number}
+          description: null if only default_fps is possible
+        frames:
+          type: object
+          description: Valid frame counts are offset + n*step, up to max
+          properties:
+            offset: {type: integer}
+            step: {type: integer}
+            max: {type: integer}
+        loras: {type: array, items: {type: string}}
+        default_loras: {type: array, items: {type: string}}
+        extra_params:
+          type: object
+          additionalProperties: {type: string}
 
     # ─────────────── Chat / Text ───────────────
     ChatCompletionRequest:
@@ -1137,3 +1496,5 @@ x-tag-groups:
     description: Speech-to-text and text-to-speech
   - name: Image
     description: Image generation and editing
+  - name: Video
+    description: Asynchronous video generation jobs

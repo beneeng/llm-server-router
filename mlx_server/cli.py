@@ -26,6 +26,7 @@ from .backends import BACKENDS
 from .config import load_config, parse_listen_address
 from .video import service as video_service
 from .video.reservations import job_reservations
+from .video.retention import sweep as sweep_videos
 from .manager import (
     ROUTER_NAME,
     ProcessStatus,
@@ -301,7 +302,8 @@ def gc_cmd(
     dry_run: bool = typer.Option(False, "--dry-run", help="Report what would be deleted without deleting"),
     ttl_hours: float = typer.Option(48.0, "--ttl-hours", help="Age threshold in hours"),
 ) -> None:
-    """Prune APC disk-cache shard files older than --ttl-hours (default 48h).
+    """Prune APC disk-cache shard files older than --ttl-hours (default 48h),
+    and video jobs older than the configured `video_ttl_hours`.
 
     Runs automatically once an hour while the router is up; this is a manual
     on-demand / dry-run entry point into the same sweep.
@@ -311,6 +313,11 @@ def gc_cmd(
     removed, freed_bytes = sweep_once(ttl_seconds=ttl_hours * 3600, dry_run=dry_run)
     verb = "Would remove" if dry_run else "Removed"
     console.print(f"{verb} {removed} shard file(s), {freed_bytes / 1e9:.2f} GB")
+
+    jobs, job_bytes = sweep_videos(
+        video_service.default_store(), load_config().video_ttl_hours * 3600, dry_run=dry_run
+    )
+    console.print(f"{verb} {jobs} video job(s), {job_bytes / 1e9:.2f} GB")
 
 
 def _installable_envs() -> dict[str, list[str]]:

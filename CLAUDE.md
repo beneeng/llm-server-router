@@ -205,6 +205,28 @@ not override an explicit lock or lid-close sleep.
 - Graceful eviction: the router calls `mark_busy`/`mark_idle` around each proxied request (including for the duration of a streaming response). An LRU victim that's currently busy is not killed immediately — eviction releases `MemoryManager._lock` and waits on that model's idle `asyncio.Event` for up to `ServerConfig.evict_wait_timeout_seconds` (default 300 s), then force-stops it anyway if it still hasn't gone idle. Idle candidates are always preferred over busy ones.
 - Polls the backend port for up to 120 s after starting (accommodates mflux's pre-startup model load)
 
+## Video generation (`mlx_server/video/`)
+
+Video models use **job backends** (`JobBackend` in `backend_base.py`, `kind="job"`): no port, no server, never proxied
+or started by `mlx start`. `POST /v1/videos` (`video/api.py`, mounted before the catch-all) writes a job directory
+under `~/.local/share/mlx/videos/<id>/`; there is no database.
+
+- One detached runner per job (`video/runner.py`, main venv): env → downloads → wait for memory grant → engine CLI →
+  verify output. It survives router restarts; liveness is the `runner.lock` flock inherited from the scheduler (never
+  trust pids alone). `state.json` is written only by the lock holder.
+- The runner holds its own `caffeinate` (the router's keep-awake would release if the router died; see Keep-awake).
+- Memory: the grant (`memory_gb`) counts from the moment it is given, as `max(footprint, grant)`. The router's loop
+  grants it via `MemoryManager.try_reserve`, which stops only idle unprotected models. Jobs are never evicted. Model
+  starts that do not fit next to a job get 503; `mlx start` needs `--force` during a job. `mlx stop` cancels running
+  jobs (queued ones stay queued), `mlx stop --router` leaves them running.
+- A job env counts as ready only with a `.mlx-pins` stamp matching the backend's pins, so bumping a pin reinstalls it
+  on the next job (server backends keep the "python exists" rule).
+- Weights download in their own job stage; engines run with `HF_HUB_OFFLINE=1`. "Downloaded" means a marker under
+  `~/.local/share/mlx/video-downloads/`, not just files in the HF cache.
+- Requests are rejected, never silently adjusted (except snapping `seconds` to the frame grid). Add new engine
+  abilities to its `Capabilities`; `video/request.py` does the validation.
+- Tests: `pytest tests/video` runs the real runner and scheduler against a fake engine (needs `ffmpeg`), no weights.
+
 ## API specification — keep in sync
 
 `docs/api/openapi.yaml` is the authoritative API specification.  `docs/api/APISUMMARY.md`

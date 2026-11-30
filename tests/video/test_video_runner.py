@@ -178,3 +178,45 @@ def test_provisioning_failure_fails_the_job(store, new_job, launch, venvs):
     state = _run(store, launch, new_job())
     assert state.error.code == "provisioning_failed"
     assert "pip exploded" in state.error.message
+
+
+# ── downloads ──────────────────────────────────────────────────────────────
+
+def test_missing_weights_are_downloaded_before_memory_is_requested(store, new_job, launch, venvs):
+    (venvs / "repos").write_text("org/weights")
+    job = new_job()
+    launch(job, grant=None)
+
+    wait_for(lambda: store.get(job.id).state.stage == "waiting_memory")
+    assert (venvs / "cached" / "org--weights").exists()
+
+    store.grant_memory(job.id, 5.0)
+    assert wait_for(lambda: _finished(store, job)).status == "completed"
+    log = (store.job_dir(job.id) / "job.log").read_text()
+    assert f"using org/weights={venvs / 'cached' / 'org--weights'}" in log
+
+
+def test_failed_download_fails_the_job(store, new_job, launch, venvs):
+    (venvs / "repos").write_text("org/weights")
+    (venvs / "fetch-behavior").write_text("fail")
+    state = _run(store, launch, new_job())
+    assert state.error.code == "download_failed"
+    assert "you shall not pass" in state.error.message
+
+
+def test_a_hanging_download_can_be_cancelled(store, new_job, launch, venvs):
+    (venvs / "repos").write_text("org/weights")
+    (venvs / "fetch-behavior").write_text("hang")
+    job = new_job()
+    launch(job)
+    wait_for((venvs / "download.ready").exists, what="download")
+    assert store.get(job.id).state.stage == "downloading"
+
+    store.request_cancel(job.id)
+
+    assert wait_for(lambda: _finished(store, job)).error.code == "cancelled"
+
+
+def test_completed_job_records_what_was_produced(store, new_job, launch):
+    state = _run(store, launch, new_job())
+    assert (state.output.width, state.output.height, state.output.frames) == (64, 48, 8)

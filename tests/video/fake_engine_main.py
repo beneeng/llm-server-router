@@ -9,6 +9,7 @@ from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument("--output", required=True)
 p.add_argument("--behavior", default="ok")
+p.add_argument("--repo", action="append", default=[])
 args = p.parse_args()
 out = Path(args.output)
 
@@ -27,6 +28,8 @@ def write_video() -> None:
     )
 
 
+for repo in args.repo:
+    print(f"using {repo}", flush=True)
 b = args.behavior
 if b == "fail":
     print("loading model", flush=True)

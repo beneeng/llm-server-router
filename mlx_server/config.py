@@ -172,6 +172,15 @@ class ServerConfig(BaseModel):
     # ~/.local/share/mlx/ and survive restarts; the newest N rows are retained.
     dashboard_enabled: bool = False
     metrics_retention_rows: int = 50_000
+    # Video jobs (/v1/videos). Finished jobs and their files are deleted this
+    # long after they ended.
+    video_ttl_hours: float = 168
+    # Submissions are refused (429) while this many jobs are queued or running.
+    video_max_queued: int = 20
+    # A job that cannot reserve its memory within this time fails.
+    video_memory_wait_minutes: float = 60
+    # Largest accepted request body of POST /v1/videos, uploads included.
+    video_upload_limit_mb: int = 1024
     models: list[ModelConfig] = []
 
     @model_validator(mode="after")

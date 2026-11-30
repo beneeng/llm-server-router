@@ -27,12 +27,15 @@ def _footprint_gb(store: JobStore, job: Job) -> float:
 
 
 def job_reservations(store: JobStore) -> list[Reservation]:
+    """Called on every proxied request, so job records are read only for the
+    (at most one) job that has a grant and a live runner."""
     found = []
-    for job in store.list():
-        if job.finished:
+    for job_id in store.ids():
+        granted = store.granted_gb(job_id)
+        if granted is None or not store.is_running(job_id):
             continue
-        granted = store.granted_gb(job.id)
-        if granted is None or not store.is_running(job.id):
+        job = store.get(job_id)
+        if job is None or job.finished:
             continue
         found.append(Reservation(job.id, job.request.model, granted, _footprint_gb(store, job)))
     return found

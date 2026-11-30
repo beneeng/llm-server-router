@@ -1,7 +1,8 @@
 """One detached process per video job: `python -m mlx_server.video.runner <jobdir>`.
 
-It prepares the engine env, waits for the router to reserve memory, runs the
-engine CLI and records the outcome in the job directory. It does not depend on
+It prepares the engine env, downloads missing weights, waits for the router to
+reserve memory, runs the engine CLI and records the outcome in the job
+directory. It does not depend on
 the router staying up, and it keeps the Mac awake itself: a locked screen has
 overheated this machine during long generations.
 
@@ -21,6 +22,7 @@ import threading
 import time
 import traceback
 from collections import deque
+from dataclasses import asdict
 from pathlib import Path
 
 import psutil
@@ -28,6 +30,7 @@ import psutil
 from ..keepawake import hold as hold_awake
 from ..manager import ensure_backend_env
 from ..memory import _proc_rss_bytes
+from .downloads import Hub, PreflightError, preflight
 from .media import MediaError, probe, thumbnail
 from .store import Job, JobStore, write_atomic
 
@@ -35,6 +38,7 @@ POLL_SECONDS = 0.5
 KILL_GRACE_SECONDS = 10.0
 _TAIL_LINES = 20
 _LINE_BREAK = re.compile(rb"[\r\n]+")
+make_hub = Hub  # replaced in tests
 
 
 class JobFailed(Exception):
@@ -66,6 +70,8 @@ class Runner:
         self._last_output = 0.0
         self._peak_gb = 0.0
         self._done = threading.Event()
+        self.hub = make_hub(store.root.parent / "video-downloads")
+        self._repos: dict[str, Path] = {}
 
     # ── supervision ────────────────────────────────────────────────────────
 
@@ -146,6 +152,39 @@ class Runner:
         except Exception as exc:
             raise self.abort or JobFailed("provisioning_failed", str(exc)) from exc
 
+    def _download(self, log) -> None:
+        """Fetch what is missing. Runs before memory is reserved: it can take
+        hours and needs none."""
+        for download in self.backend.downloads(self.model, self.job.request):
+            path = self.hub.cached(download)
+            if path is None:
+                self._stage("downloading")
+                try:
+                    preflight(self.hub, [download])
+                except PreflightError as exc:
+                    raise JobFailed(
+                        exc.code if exc.code == "insufficient_disk" else "download_failed",
+                        str(exc),
+                    ) from exc
+                log.flush()
+                result = subprocess.run(
+                    self.hub.fetch_argv(download), stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.STDOUT,
+                )
+                if self.abort is not None:
+                    raise self.abort
+                path = self.hub.cached(download)
+                if result.returncode != 0 or path is None:
+                    raise JobFailed(
+                        "download_failed",
+                        f"Downloading {download.repo} failed:\n" + self._log_tail(),
+                    )
+            self._repos[download.repo] = path
+
+    def _log_tail(self) -> str:
+        data = (self.dir / "job.log").read_bytes()[-2000:]
+        return data.decode(errors="replace")
+
     def _wait_for_memory(self) -> None:
         self._stage("waiting_memory")
         timeout = self.job.request.memory_wait_timeout_s
@@ -164,10 +203,19 @@ class Runner:
     def _generate(self, log) -> None:
         self._stage("generating")
         output = self.dir / "output.mp4"
-        argv = self.backend.command(self.model, self.job.request, self.dir, output)
+        argv = self.backend.command(
+            self.model, self.job.request, self.dir, output, self._repos
+        )
         log.write(f"[mlx] engine: {' '.join(argv)}\n")
         log.flush()
-        env = {**os.environ, "PYTHONUNBUFFERED": "1", **self.backend.env_vars(self.model)}
+        env = {
+            **os.environ,
+            "PYTHONUNBUFFERED": "1",
+            # Weights were fetched in their own stage; an engine must not start
+            # a surprise download while holding the memory reservation.
+            "HF_HUB_OFFLINE": "1",
+            **self.backend.env_vars(self.model),
+        }
         now = time.monotonic()
         self._last_output = now
         self._deadline = now + self.model.video.max_runtime_minutes * 60
@@ -213,14 +261,16 @@ class Runner:
             tail.append(rest)
         return tail
 
-    def _finish(self) -> None:
+    def _finish(self) -> dict:
+        """Verify the output; returns its properties."""
         self._stage("postprocessing")
         output = self.dir / "output.mp4"
         try:
-            probe(output)
+            info = probe(output)
         except MediaError as exc:
             raise JobFailed("invalid_output", f"The engine produced no usable video: {exc}") from exc
         thumbnail(output, self.dir / "thumbnail.jpg")
+        return {k: v for k, v in asdict(info).items() if k != "format_name"}
 
     # ── entry ──────────────────────────────────────────────────────────────
 
@@ -235,11 +285,13 @@ class Runner:
         watcher.start()
         try:
             self._provision(log)
+            self._download(log)
             self._wait_for_memory()
             self._generate(log)
-            self._finish()
+            produced = self._finish()
             self.store.update(
-                self.job.id, status="completed", progress=100, peak_memory_gb=self._peak_gb
+                self.job.id, status="completed", progress=100,
+                peak_memory_gb=self._peak_gb, output=produced,
             )
         except Exception as exc:
             if isinstance(exc, JobFailed):

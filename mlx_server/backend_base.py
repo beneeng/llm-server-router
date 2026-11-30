@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from .config import ModelConfig
+    from .video.capabilities import Capabilities
+    from .video.downloads import Download
+    from .video.schema import JobRequest
 
 
 class Backend:
@@ -110,6 +115,34 @@ class JobBackend(Backend):
     families: frozenset[str] = frozenset()
 
     STAMP = ".mlx-pins"
+
+    # ── engine hooks (every engine implements capabilities and command) ────
+
+    def capabilities(self, model: "ModelConfig") -> "Capabilities":
+        """Modes, inputs and limits of this model."""
+        raise NotImplementedError
+
+    def downloads(self, model: "ModelConfig", request: "JobRequest") -> "list[Download]":
+        """Everything that must be on disk before this job can run."""
+        return []
+
+    def command(
+        self,
+        model: "ModelConfig",
+        request: "JobRequest",
+        job_dir: Path,
+        output: Path,
+        repos: "Mapping[str, Path]",
+    ) -> list[str]:
+        """The engine argv. `repos` maps each downloaded repo to its snapshot
+        directory; `output` is the mp4 the engine must write."""
+        raise NotImplementedError
+
+    def parse_progress(self, line: str) -> float | None:
+        """Overall percentage reported by one line of engine output, if any."""
+        return None
+
+    # ── environment ────────────────────────────────────────────────────────
 
     def pins(self) -> tuple[str, ...]:
         """Everything that defines the env's content. A change reinstalls it."""

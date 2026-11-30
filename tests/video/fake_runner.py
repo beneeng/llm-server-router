@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parent)]
 
 from fake_engine import FakeVideoBackend  # noqa: E402
+from fake_hub import FakeHub  # noqa: E402
 from mlx_server import manager  # noqa: E402
 from mlx_server.backends import BACKENDS  # noqa: E402
 from mlx_server.video import runner  # noqa: E402
@@ -39,5 +40,9 @@ def _record_awake(pid: int) -> None:
 
 
 runner.hold_awake = _record_awake
+runner.make_hub = lambda state_dir: FakeHub(venvs)
+repos_file = venvs / "repos"
+if repos_file.exists():
+    backend.repos = tuple(repos_file.read_text().split())
 
 sys.exit(runner.main(sys.argv[2:]))

@@ -18,6 +18,8 @@ dependencies = [
     "psutil>=5.9",
     "mlx-lm>=0.31.3",
     "mlx-vlm==0.7.12",
+    "huggingface-hub>=1.0",
+    "python-multipart>=0.0.20",
    "pytest>=9.0.3",
     "pip>=26.1.2",
     "iniconfig>=2.3.0",

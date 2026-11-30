@@ -2,8 +2,8 @@
 
 **Single endpoint:** `http://localhost:6300`
 
-The router proxies requests to model backends (LLM, VLM, TTS, STT, image gen).
-Every request must include a `model` field identifying which model to use.
+The router proxies requests to model backends (LLM, VLM, TTS, STT, image gen) and runs video generation as jobs.
+Every request that creates something must include a `model` field identifying which model to use.
 
 ## Model discovery
 
@@ -142,6 +142,43 @@ curl -X POST http://localhost:6300/v1/images/generations \
 
 All images generated in a single tensor-batched denoising loop. With `?sse=true`, batch progress events reflect shared steps; the done event contains all N images. **Cannot be aborted mid-generation.**
 
+## Video generation (asynchronous jobs)
+
+OpenAI Videos shape; extension field names as in vLLM-Omni; `last_frame`, `strength`, `mode` are ours.
+
+```bash
+curl http://localhost:6300/v1/videos/capabilities        # modes, inputs, sizes, LoRAs per model
+
+# text-to-video (JSON), or with media as multipart file parts:
+curl -X POST http://localhost:6300/v1/videos \
+  -F model=ltx-2.5 -F prompt="the camera circles the lighthouse" \
+  -F input_reference=@start.png -F last_frame=@end.png -F seconds=4
+
+curl http://localhost:6300/v1/videos/video_ID                       # poll: status, stage, progress
+curl http://localhost:6300/v1/videos/video_ID/content -o out.mp4    # ?variant=thumbnail for a JPEG
+curl -X DELETE http://localhost:6300/v1/videos/video_ID             # cancel and delete
+```
+
+| Inputs | Mode |
+|---|---|
+| none | `t2v` |
+| `input_reference` = image | `i2v` |
+| `input_reference` = image + `last_frame` | `flf2v` (start and end image) |
+| `input_reference` = video (+ `mask_reference`) | `v2v` |
+| `input_references` (repeated images) | `ref2v` |
+| `control_reference` video + `control_type` (+ image) | `control` |
+| `mode=retake` / `mode=extend` + video | explicit |
+
+Not every model supports every mode; unsupported fields are rejected with 400.
+
+Job: `status` = `queued` → `in_progress` → `completed` | `failed`; `stage` says what an in-progress job does
+(`provisioning`, `downloading`, `waiting_memory`, `generating`, `postprocessing`); `error` = `{code, message}`.
+One job runs at a time. The first job of a model installs its engine env and downloads its weights, which can take
+hours. Finished jobs are deleted after `video_ttl_hours` (default 168).
+
+A running job reserves the model's `memory_gb`: it evicts idle LLMs to fit, never interrupts a busy or protected one,
+and while it runs, requests for models that do not fit next to it get 503.
+
 ## Dashboard (read-only, `GET` only)
 
 `http://localhost:6300/_dashboard/` is a technical dashboard: settings, models, live memory, request counts and, for the
@@ -173,8 +210,9 @@ Caller values take precedence.
 
 | Status | Meaning |
 |--------|---------|
-| 400 | Missing model, image on text-only model, bad request |
-| 404 | Unknown model alias |
+| 400 | Missing model, image on text-only model, bad request, video model on a proxy endpoint, unsupported video field |
+| 404 | Unknown model alias or video id |
+| 403 / 429 / 507 | Video submit: gated repo or cross origin / queue full / not enough disk |
 | 503 | Backend failed to start or disconnected mid-stream; also a `may_evict: false` model that does not fit in memory (nothing is evicted for it) |
 
 ## For the complete spec

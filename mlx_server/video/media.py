@@ -22,6 +22,7 @@ class VideoInfo:
     fps: float | None
     frames: int | None
     duration: float | None
+    format_name: str = ""
 
 
 def _tool(name: str) -> str:
@@ -48,7 +49,7 @@ def probe(path: Path) -> VideoInfo:
     result = subprocess.run(
         [_tool("ffprobe"), "-v", "error", "-protocol_whitelist", "file",
          "-select_streams", "v:0",
-         "-show_entries", "stream=width,height,avg_frame_rate,nb_frames:format=duration",
+         "-show_entries", "stream=width,height,avg_frame_rate,nb_frames:format=duration,format_name",
          "-of", "json", f"file:{path}"],
         capture_output=True, text=True, timeout=_TIMEOUT,
     )
@@ -61,13 +62,15 @@ def probe(path: Path) -> VideoInfo:
     if result.returncode != 0 or width <= 0 or height <= 0:
         raise MediaError(f"{path.name} is not a readable video or image")
     frames = stream.get("nb_frames")
-    duration = data.get("format", {}).get("duration")
+    container = data.get("format", {})
+    duration = container.get("duration")
     return VideoInfo(
         width=width,
         height=height,
         fps=_rate(stream.get("avg_frame_rate", "")),
         frames=int(frames) if str(frames).isdigit() else None,
         duration=float(duration) if duration not in (None, "N/A") else None,
+        format_name=container.get("format_name", ""),
     )
 
 

@@ -52,12 +52,17 @@ from .memory import MemoryManager
 from .metrics_poller import poll_model, start_background_poller
 from .metrics_store import MetricsStore
 from .video import service as video_service
+from .video.api import ApiError, api_error_response, build_router as _build_video_router
+from .video.downloads import Hub
 from .video.reservations import job_reservations
+from .video.scheduler import Scheduler
 
 # Loaded once at startup; re-read the file on SIGHUP if you want hot reload.
 _cfg: ServerConfig | None = None
 _mem: MemoryManager | None = None
 _store: MetricsStore | None = None
+_video_scheduler_instance: Scheduler | None = None
+_video_hub_instance: Hub | None = None
 
 
 def _config() -> ServerConfig:
@@ -86,6 +91,20 @@ def _metrics_store() -> MetricsStore:
     return _store
 
 
+def _video_scheduler() -> Scheduler:
+    global _video_scheduler_instance
+    if _video_scheduler_instance is None:
+        _video_scheduler_instance = video_service.default_scheduler()
+    return _video_scheduler_instance
+
+
+def _video_hub() -> Hub:
+    global _video_hub_instance
+    if _video_hub_instance is None:
+        _video_hub_instance = video_service.default_hub()
+    return _video_hub_instance
+
+
 def _count(model_name: str, error: bool = False) -> None:
     """Tally a proxied request for the dashboard. Never allowed to break the proxy."""
     try:
@@ -103,9 +122,9 @@ async def lifespan(app: FastAPI):
     if _config().dashboard_enabled:
         start_background_poller(_config(), _metrics_store())  # per-request speeds -> SQLite
     # Runs video jobs. Cancelling it on shutdown leaves a running job alone.
-    video_loop = asyncio.create_task(
-        video_service.run_scheduler(video_service.default_scheduler(), mem)
-    )
+    video_loop = asyncio.create_task(video_service.run_scheduler(
+        _video_scheduler(), mem, ttl_seconds=_config().video_ttl_hours * 3600,
+    ))
     yield
     video_loop.cancel()
 
@@ -113,6 +132,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 # Mounted before the catch-all proxy route below, so /_dashboard/* is never read as a model.
 app.include_router(_build_dashboard_router(_config, _metrics_store, _memory_manager))
+app.include_router(_build_video_router(_config, _video_scheduler, _video_hub))
+app.add_exception_handler(ApiError, api_error_response)
 
 
 # ── /v1/models ────────────────────────────────────────────────────────────────

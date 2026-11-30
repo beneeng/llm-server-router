@@ -61,7 +61,7 @@ mlx memory                    # per-model RSS, system RAM, LRU cap status
 mlx models                    # list all models from config with defaults
 mlx install audio             # pre-warm the audio backend venv (mlx-audio)
 mlx install image             # pre-warm the image backend venv (mflux)
-mlx install mtplx             # pre-warm the MTPLX backend venv (mtplx)
+mlx install mtplx             # pre-warm the MTPLX backend venv (mtplx); re-run after a version bump
 mlx install omlx              # pre-warm the oMLX backend venv (builds Metal kernels, needs the Metal Toolchain)
 mlx install --all             # pre-warm every optional backend venv
 ```
@@ -119,6 +119,7 @@ models:
     thinking: false            # true → pass --enable-thinking to mlx-vlm
     lazy: true                 # true → skip on `mlx start`; start on first request
     protected: false           # true → never evicted by LRU manager
+    may_evict: true            # false → never evicts others; refused (503) if it does not fit
     memory_gb: 25              # expected footprint; used for pre-eviction budgeting
     extra_args: []             # verbatim flags appended to the subprocess command
     defaults:
@@ -163,6 +164,7 @@ The router's `MemoryManager` handles model lifecycle automatically:
 - **Lazy start**: a model is started the first time it receives a request
 - **LRU eviction**: when total RSS + the new model's projected footprint would exceed `max_total_memory_gb`, the least-recently-used non-protected model is stopped first
 - **Hard floor**: if free system RAM after loading would fall below `min_free_memory_gb`, the start is refused with 503
+- **Side models** (`may_evict: false`): their requests never stop another model. They are refused with 503 if they do not fit, served regardless of memory pressure once running, and can still be evicted by others
 
 This means you can freely switch between a 41 GB LLM and a 12 GB image generator — the router evicts the LLM when you send your first image request, and reloads it on the next chat request.
 

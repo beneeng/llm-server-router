@@ -213,20 +213,22 @@ class MlxVlmZoo(MlxVlm):
 
 
 class Mtplx(Backend):
-    """Qwen3.8-Flash-Next via MTPLX (native MTP speculative decoding, isolated env).
+    """Qwen3.8-Flash-Next and Inkling 2 Mini via MTPLX (native speculative decoding, isolated env).
 
     MTPLX is its own OpenAI-compatible server, so there is no wrapper script: the
     subprocess is `mtplx serve`, which execs into the server (the pid we track is
-    the server). The 29.8 GiB n-gram table is streamed from SSD by MTPLX itself,
-    so resident weights stay at ~77 GB. The model must already be downloaded
-    (`hf download <repo>`): a first-start download would blow the port timeout.
-    Pinned because the CLI flags and the pack contract change between releases.
+    the server). For Flash-Next the 29.8 GiB n-gram table is streamed from SSD by
+    MTPLX itself, so resident weights stay at ~77 GB. The model must already be
+    downloaded (`hf download <repo>`): a first-start download would blow the port
+    timeout. Pinned because the CLI flags and the pack contract change between
+    releases; after a bump run `mlx install mtplx`, an existing env is not
+    upgraded on model start.
     """
 
     name = "mtplx"
     metrics_path = "/metrics"
     env = "mtplx"
-    packages = ("mtplx==2.12.3",)
+    packages = ("mtplx==2.13.3",)
     modalities = frozenset({"text"})
     accepts_image_input = True
 

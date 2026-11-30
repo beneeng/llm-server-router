@@ -32,7 +32,7 @@ curl -X POST http://localhost:6300/v1/chat/completions \
 
 **DeepSeek-V4** (`backend: mlx-vlm-dsv4`, text-only): prompts are built with DeepSeek's reference encoder (the checkpoint's own chat template is a stub without tools). Tool calls come back as standard OpenAI `tool_calls` (parsed from DSML, also when streaming); reasoning is returned in `reasoning_content`. `enable_thinking: false` switches to non-thinking mode; `reasoning_effort: "high"|"max"` is forwarded to the encoder.
 
-**`backend: mtplx`** (Qwen3.8-Flash-Next, isolated env) is the MTPLX server with native MTP speculative decoding. It accepts the same OpenAI chat fields; `enable_thinking` and `chat_template_kwargs` work natively (reasoning comes back in `reasoning_content`), tool calls are returned as standard `tool_calls`, and the internal `thinking_token_budget` is dropped by the router. The response `model` field carries MTPLX's own id (`mtplx-flash-next-optimized-speed`), not the router alias. The pack must be pre-downloaded.
+**`backend: mtplx`** (Qwen3.8-Flash-Next and Inkling 2 Mini, isolated env) is the MTPLX server with native speculative decoding. It accepts the same OpenAI chat fields; `enable_thinking` and `chat_template_kwargs` work natively (reasoning comes back in `reasoning_content`), tool calls are returned as standard `tool_calls`, and the internal `thinking_token_budget` is dropped by the router. The response `model` field carries MTPLX's own id (e.g. `mtplx-flash-next-optimized-speed`), not the router alias. The pack must be pre-downloaded. `reasoning_effort` is forwarded: Inkling 2 Mini takes `low|medium|high|xhigh` (`minimal`/`none` map to `low`; use `enable_thinking: false` to switch reasoning off), the model's server default comes from `--reasoning-effort` in `extra_args`. A `developer` message is treated as `system` by Inkling. Known MTPLX limits for Inkling 2 Mini: `response_format: json_schema` answers without a thinking phase, and a thinking budget is not applied.
 
 **`backend: omlx`** (Qwen3.8-Flash-Next oQ*e-mtp checkpoints with an embedded MTP head, isolated env) is the oMLX server with Lightning MTP and automatic PLE-to-SSD offload. It accepts the same OpenAI chat fields; `enable_thinking` / `chat_template_kwargs` work natively and the router drops the internal `thinking_token_budget`. oMLX addresses the model by directory name, so the router rewrites `model` to the alias instead of `source`. The checkpoint must be pre-downloaded.
 
@@ -175,7 +175,7 @@ Caller values take precedence.
 |--------|---------|
 | 400 | Missing model, image on text-only model, bad request |
 | 404 | Unknown model alias |
-| 503 | Backend failed to start or disconnected mid-stream |
+| 503 | Backend failed to start or disconnected mid-stream; also a `may_evict: false` model that does not fit in memory (nothing is evicted for it) |
 
 ## For the complete spec
 

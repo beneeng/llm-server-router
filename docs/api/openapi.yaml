@@ -15,7 +15,10 @@ info:
     3. Router looks up ModelConfig, starts model if needed (lazy), evicts LRU
        models when memory budget is exceeded. An LRU model currently handling
        a request is not killed immediately — eviction waits for it to finish
-       (up to `evict_wait_timeout_seconds`, default 300s) before force-stopping it
+       (up to `evict_wait_timeout_seconds`, default 300s) before force-stopping it.
+       A model configured with `may_evict: false` never evicts others: if it
+       does not fit within the cap and free-memory floor the request gets 503,
+       and once running it is served regardless of memory pressure
     4. Router injects default hyperparams (caller values take precedence),
        rewrites `model` alias → source name
     5. Router calls backend-specific `transform_request()` (e.g. renames
@@ -797,6 +800,8 @@ components:
           type: string
           description: >
             Forwarded to the chat template.  DeepSeek-V4 (mlx-vlm-dsv4) takes `high|max`.
+            Inkling 2 Mini (mtplx) takes `low|medium|high|xhigh`; `minimal`/`none` map
+            to `low`, `enable_thinking: false` switches reasoning off.
             For mlx-vlm models with a `reasoning_effort_map` in config the router rewrites
             listed values first (e.g. `high` becomes `xhigh` for Qwen3.8, whose template
             accepts only `xhigh|medium|low`).

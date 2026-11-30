@@ -47,6 +47,11 @@ class ModelConfig(BaseModel):
     extra_args: list[str] = []
     defaults: ModelDefaults = ModelDefaults()
     protected: bool = False
+    # False → requests for this model never evict another model. If it does not
+    # fit under max_total_memory_gb / min_free_memory_gb it is not started (503);
+    # once running it is served regardless of memory pressure. Others can still
+    # evict it. For small side models that must not displace the main one.
+    may_evict: bool = True
     # Which serving engine runs this model. Must be a key in backends.BACKENDS
     # (e.g. "mlx-lm", "mlx-vlm", "mlx-audio", "mflux"). The backend determines the
     # wrapper, the Python env, capabilities, and request transforms.

@@ -93,6 +93,16 @@ in the non-streaming response's `timings` object (llama.cpp field names).
 Raising `--draft-block-size` usually *loses*: deeper drafts cost extra drafter
 forwards that a falling acceptance rate can't pay for.
 
+## Engine-agnostic benchmark and model A/B
+
+```bash
+scripts/bench_openai.py --model qwen3.8-flash-next-mtplx --label new --suite long --out /tmp/bench_openai.jsonl
+scripts/ab_models.py --repeat 3 --variant "inkling=inkling-2-mini-mtplx:medium" --variant "qwen=qwen3.8-27b-optiq:medium"
+scripts/ab_models.py --rescore /tmp/ab_models.jsonl   # after changing a checker
+```
+
+Both start one cold backend per run on port 6399 (`mlx stop` first). Compare engine versions with identical prompts in A-B-B-A order (`--binary` selects another env's server). Pitfalls that produced wrong conclusions here: thermal pressure (the scripts wait for a cool start; `ab_models.py` only before each variant, so per-task speeds drift), RSS hides Metal memory (use the phys_footprint the scripts report), and mlx-vlm uses a fixed default seed (`ab_models.py` sends one per repeat). Model-written code runs under `sandbox-exec` without network, writes or `/Users` reads, using the real Xcode python (the `/usr/bin/python3` shim prints errors in the sandbox). Read every failure before trusting a score: a checker can demand behaviour the task never specified.
+
 ## Architecture
 
 One subprocess per model (ports 6301+) and one FastAPI uvicorn router (port 6300).
@@ -191,6 +201,7 @@ not override an explicit lock or lid-close sleep.
 **Memory management (`mlx_server/memory.py`):**
 - `MemoryManager.ensure_model_ready(name)` is called on every proxied request
 - Evicts LRU (least-recently-used, non-protected, not started in last 60 s) models until memory is within budget
+- A requesting model with `may_evict: false` skips eviction entirely: not running → cap and floor are checked and the start fails if either is exceeded; running → served as is. It remains an eviction candidate for others
 - Graceful eviction: the router calls `mark_busy`/`mark_idle` around each proxied request (including for the duration of a streaming response). An LRU victim that's currently busy is not killed immediately — eviction releases `MemoryManager._lock` and waits on that model's idle `asyncio.Event` for up to `ServerConfig.evict_wait_timeout_seconds` (default 300 s), then force-stops it anyway if it still hasn't gone idle. Idle candidates are always preferred over busy ones.
 - Polls the backend port for up to 120 s after starting (accommodates mflux's pre-startup model load)
 
@@ -273,12 +284,19 @@ Notes:
 - Peak memory is ~2 GB above stock; size `memory_gb` accordingly.
 - Benchmarks: `scripts/bench_unsloth_zoo.py`, `scripts/bench_unsloth_zoo_mtp.py` (run under the zoo env python, `mlx stop` first).
 
-**`mtplx` (MTPLX native MTP decoding, opt-in)** - serves Qwen3.8-Flash-Next from the MTPLX pack (`Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed`, ~100 GB, pre-download with `hf download`: a first-start download exceeds the 120 s port timeout). `Mtplx.build_args` runs `mtplx serve` from the env's bin dir (it execs into the server, so the tracked pid is the server). MTPLX streams its 29.8 GiB n-gram table from SSD itself: resident weights ~77 GB, footprint 84 GB at 24k, hence `memory_gb: 86`. Measured on this box (M5 Max, Nov 2026) vs the zoo backend: decode 80-92 vs 62 tok/s short, 69-75 vs 55 at 8k, 68-79 vs 49 at 24k. Gotchas:
-- Version is pinned (`mtplx==2.12.3`); its server flags and pack contract move between releases.
+**`mtplx` (MTPLX native MTP decoding, opt-in)** - serves Qwen3.8-Flash-Next and Inkling 2 Mini (see below). Flash-Next comes from the MTPLX pack (`Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed`, ~100 GB, pre-download with `hf download`: a first-start download exceeds the 120 s port timeout). `Mtplx.build_args` runs `mtplx serve` from the env's bin dir (it execs into the server, so the tracked pid is the server). MTPLX streams its 29.8 GiB n-gram table from SSD itself: resident weights ~77 GB, footprint 84 GB at 24k, hence `memory_gb: 86` (since exceeded: ~95 GB peak at 8-73k on both 2.12.3 and 2.13.3, engine budget 97 GB; the value is not yet raised). Measured on this box (M5 Max, Nov 2026) vs the zoo backend: decode 80-92 vs 62 tok/s short, 69-75 vs 55 at 8k, 68-79 vs 49 at 24k. Gotchas:
+- Version is pinned (`mtplx==2.13.3`); its server flags and pack contract move between releases. After a bump run `mlx install mtplx`: auto-provisioning only creates a missing env (`test_mtplx_env_matches_the_pin` catches this). pip keeps already satisfied transitive deps, so compare `pip freeze` against a freshly tested env. Rollback list: `~/.local/share/mlx/venvs/mtplx-2.12.3.freeze.txt`.
+- 2.13.3 vs 2.12.3 on Flash-Next (identical prompts, thermally gated, A-B-B-A): greedy output identical, median decode/prefill within -3% to +8%, inside the spread of a single version. Treat it as unchanged.
 - MTPLX has its own free-memory floor (5.3 GiB) and answers `insufficient_memory` (HTTP 5xx) when a prefill would push the Mac into compression; the router's `memory_gb` check does not replace it.
 - Its persistent session cache defaults to up to 100 GB under `~/.mtplx`; we point it to `~/.local/share/mlx/mtplx-cache/<name>` capped at 32 GB.
 - The response `model` field is MTPLX's own id, not the router alias.
 - A self-built abliterated checkpoint does NOT work by symlinking trunk shards next to the pack's `ngram-table.safetensors`/`mtp.safetensors`: it loads but emits garbage (tried Nov 2026). A proper `mtplx forge` conversion is the untested route.
+
+**Inkling 2 Mini on `mtplx` (`inkling-2-mini-mtplx`)** - `Youssofal/Inkling-2-Mini-MTPLX-Optimized-Quality` (~20 GB, text + image, reasoning efforts `low|medium|high|xhigh`, config default `medium`, context 131072).
+- `memory_gb: 50` = `--memory-limit 48G` plus overhead. MTPLX's RAM session bank fills the engine budget over time: 33 GB on one 127k prompt, 39 GB after 51 short requests and still rising. A short footprint test undersells it. `MTPLX_SESSION_BANK_MAX_BYTES` or a lower limit would shrink it (untested).
+- Own task A/B (2026-11-30, 17 tasks x 3, sandboxed code + German extraction + tool calls): Inkling medium 48/51 at 22 s/task, Inkling high 50/51 at 39 s/task, `qwen3.8-27b-optiq` medium 51/51 at 77 s/task. Qwen ran without per-request seeds, so its repeats are copies (17 unique answers, one 480 s outlier counted three times); median task time 11.5 / 16.6 / 17.3 s. Too small to rank quality; Inkling's failures were real code bugs and one reasoning loop into `max_tokens`.
+- Upstream limits: `response_format: json_schema` skips thinking (MTPLX #717), `thinking_budget` is ignored (#714).
+- Checks after a bump or pack change: `MLX_LIVE_MTPLX=inkling-2-mini-mtplx pytest tests/test_mtplx_live.py -s` (router stopped), `MLX_LIVE_ROUTER=1 pytest tests/test_router_live.py -s` (router running).
 
 **`omlx` (oMLX Lightning MTP, opt-in; the uncensored path)** - serves oQ*e-mtp checkpoints (embedded MTP head, standard layout) such as `latent-variable/Qwen3.8-Flash-Next-heretic-2-oQ4e-mtp`. oMLX forces the PLE table onto SSD (mmap) by itself: loaded ~71 GB, peak ~75 GB, so `memory_gb: 80`. Measured Nov 2026 vs MTPLX/zoo: decode 66-78 short / ~70 @8k / 70-74 @24k, code/JSON 100-117 (MTPLX is faster on short prompts, similar at depth). Gotchas:
 - oMLX is not on PyPI: `Omlx.packages` pins a git commit and `Omlx.build_env` sets `OMLX_WITH_CUSTOM_KERNEL=1` for the pip install (`provision_env` merges `build_env` of every backend sharing the env). The kernel build needs the Xcode Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`); it also pins `mlx==0.32.4` and a git `mlx-lm`, hence its own env.

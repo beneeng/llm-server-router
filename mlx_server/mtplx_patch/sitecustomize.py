@@ -13,7 +13,7 @@ the abort floor while swap grows >= 64 MiB/s. Two things are wrong for this Mac:
    shrinkage. Compressor growth, free-page floors, the runaway and full-compressor
    rules are untouched, so a real death pattern (compressor AND swap growing) still fires.
 
-Tied to mtplx 2.12.x private names (tests/test_backends.py checks they exist).
+Tied to mtplx 2.13.x private names (tests/test_backends.py checks they exist).
 """
 import dataclasses
 import os

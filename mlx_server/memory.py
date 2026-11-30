@@ -91,7 +91,10 @@ class MemoryManager:
             # Evict BEFORE starting the model.  Previously this ran after
             # _ensure_running, which meant the new model was already mid-load
             # (and had claimed its RAM) before eviction fired.
-            await self._enforce_memory_cap(model_name, projected_additional_gb=projected_gb)
+            if model_cfg.may_evict:
+                await self._enforce_memory_cap(model_name, projected_additional_gb=projected_gb)
+            elif not already_running:
+                await self._require_room_under_cap(model_name, projected_gb)
 
             # Check free-memory floor BEFORE starting.  This is the last line of
             # defence against swap/OOM when eviction couldn't free enough room
@@ -108,9 +111,28 @@ class MemoryManager:
                         "To free memory: stop other models (`mlx stop`), quit "
                         "memory-heavy apps, or purge the file cache "
                         "(`sudo purge`) and retry."
+                        + (
+                            ""
+                            if model_cfg.may_evict
+                            else " The model has may_evict: false, so no other model is stopped for it."
+                        )
                     )
 
             await self._ensure_running(model_name)
+
+    async def _require_room_under_cap(self, name: str, projected_gb: float) -> None:
+        """Cap check for a `may_evict: false` model, which cannot make room itself."""
+        cap = self._cfg.max_total_memory_gb
+        if cap is None:
+            return
+        loop = asyncio.get_running_loop()
+        total_gb = await loop.run_in_executor(None, _total_model_rss_gb, self._cfg)
+        if total_gb + projected_gb > cap:
+            raise RuntimeError(
+                f"Not enough room to start '{name}': {total_gb:.1f} GB used by models, "
+                f"need {projected_gb:.1f} GB, cap is {cap:.1f} GB. The model has "
+                "may_evict: false, so no other model is stopped for it."
+            )
 
     def _touch(self, name: str) -> None:
         self._lru[name] = time.monotonic()

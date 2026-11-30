@@ -273,6 +273,35 @@ def test_mtplx_env_and_packages():
     assert b.accepts_image_input is True
 
 
+def _env_exists(env: str) -> bool:
+    from mlx_server.manager import VENV_DIR
+
+    return (VENV_DIR / env / "bin" / "python3").exists()
+
+
+def _mtplx_pin() -> str:
+    return next(p for p in BACKENDS["mtplx"].packages if p.startswith("mtplx==")).split("==")[1]
+
+
+def test_mtplx_pin_can_load_inkling_2_mini():
+    # 2.13.0 added the model; 2.13.3 is the release the bench numbers were taken on
+    assert tuple(int(x) for x in _mtplx_pin().split(".")) >= (2, 13, 3)
+
+
+def test_mtplx_env_matches_the_pin():
+    # ensure_backend_env only provisions a missing env: after a pin bump the
+    # existing env stays old until `mlx install mtplx` is run
+    import subprocess
+    py = BACKENDS["mtplx"].python() if _env_exists("mtplx") else None
+    if py is None:
+        pytest.skip("mtplx env not provisioned")
+    out = subprocess.run(
+        [py, "-P", "-c", "from importlib.metadata import version; print(version('mtplx'))"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert out.stdout.strip() == _mtplx_pin(), "run `mlx install mtplx`"
+
+
 def test_mtplx_argv_launches_serve_from_the_env_bin_dir():
     m = ModelConfig(name="flash", source="Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed",
                     backend="mtplx", port=6306)
@@ -524,3 +553,18 @@ def test_embedding_backend_is_not_a_text_or_vision_model():
     model = _embedding_model()
     assert model.modality == "embedding"
     assert model.accepts_image_input is False
+
+
+def test_mtplx_memory_gb_covers_an_explicit_engine_budget():
+    # MTPLX fills its --memory-limit over a session (RAM session bank), so a
+    # footprint measured on a few requests undersells what the router must plan
+    from mlx_server.config import load_config
+
+    example = Path(__file__).parent.parent / "config" / "models.example.yaml"
+    capped = []
+    for model in load_config(example).models:
+        if model.backend == "mtplx" and "--memory-limit" in model.extra_args:
+            limit = model.extra_args[model.extra_args.index("--memory-limit") + 1]
+            capped.append(model.name)
+            assert model.memory_gb >= float(limit.rstrip("G")) + 2, model.name
+    assert "inkling-2-mini-mtplx" in capped

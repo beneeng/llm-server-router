@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from mlx_server import memory as memory_mod
 from mlx_server.config import ModelConfig, ServerConfig
 from mlx_server.memory import MemoryManager
@@ -197,3 +199,109 @@ def test_failing_before_stop_hook_does_not_block_eviction(monkeypatch):
     asyncio.run(_run_enforce(mgr))
 
     assert stopped == ["a"]
+
+
+# ── may_evict: false ─────────────────────────────────────────────────────────
+# For small side models (e.g. a permission judge): their requests must never push
+# another model out of RAM. If there is no room, the request fails instead.
+
+
+def _side_model_setup(
+    monkeypatch,
+    alive: dict[str, int],
+    *,
+    available_gb: float = 100.0,
+    total_gb: float = 0.0,
+    may_evict: bool = False,
+) -> tuple[MemoryManager, list[str], list[str]]:
+    """A 10 GB cap / 12 GB floor router with a big model "big" and a 5 GB model
+    "side". Memory readings are fixed; starts and stops are recorded."""
+    started: list[str] = []
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names=set())
+    monkeypatch.setattr(memory_mod, "_available_memory_gb", lambda: available_gb)
+    monkeypatch.setattr(memory_mod, "_total_model_rss_gb", lambda cfg: total_gb)
+
+    def fake_start(model: ModelConfig) -> int:
+        started.append(model.name)
+        alive[model.name] = 2000 + len(started)
+        return alive[model.name]
+
+    async def port_ready(port: int, timeout: float = 120.0) -> bool:
+        return True
+
+    monkeypatch.setattr(memory_mod, "start_model", fake_start)
+    cfg = ServerConfig(
+        max_total_memory_gb=10.0,
+        min_free_memory_gb=12.0,
+        models=[
+            ModelConfig(name="big", source="src-big", backend="mlx-lm", memory_gb=8),
+            ModelConfig(name="side", source="src-side", backend="mlx-lm", memory_gb=5, may_evict=may_evict),
+        ],
+    )
+    mgr = MemoryManager(cfg)
+    monkeypatch.setattr(mgr, "_async_wait_for_port", port_ready)
+    return mgr, started, stopped
+
+
+def test_may_evict_defaults_to_true():
+    assert ModelConfig(name="m", source="s", backend="mlx-lm").may_evict is True
+
+
+def test_side_model_is_refused_instead_of_evicting_under_the_floor(monkeypatch):
+    alive = {"big": 1001}
+    mgr, started, stopped = _side_model_setup(monkeypatch, alive, available_gb=16.0)
+
+    with pytest.raises(RuntimeError, match="may_evict"):
+        asyncio.run(mgr.ensure_model_ready("side"))
+
+    assert (started, stopped) == ([], [])
+
+
+def test_side_model_is_refused_instead_of_evicting_over_the_cap(monkeypatch):
+    """Plenty of free RAM, but loading would exceed max_total_memory_gb."""
+    alive = {"big": 1001}
+    mgr, started, stopped = _side_model_setup(monkeypatch, alive, total_gb=8.0)
+
+    with pytest.raises(RuntimeError, match="may_evict"):
+        asyncio.run(mgr.ensure_model_ready("side"))
+
+    assert (started, stopped) == ([], [])
+
+
+def test_running_side_model_serves_under_pressure_without_evicting(monkeypatch):
+    alive = {"big": 1001, "side": 1002}
+    mgr, started, stopped = _side_model_setup(monkeypatch, alive, available_gb=1.0, total_gb=99.0)
+
+    asyncio.run(mgr.ensure_model_ready("side"))
+
+    assert (started, stopped) == ([], [])
+
+
+def test_side_model_starts_when_it_fits(monkeypatch):
+    alive = {"big": 1001}
+    mgr, started, stopped = _side_model_setup(monkeypatch, alive, available_gb=17.0, total_gb=5.0)
+
+    asyncio.run(mgr.ensure_model_ready("side"))
+
+    assert (started, stopped) == (["side"], [])
+
+
+def test_other_models_can_still_evict_a_side_model(monkeypatch):
+    alive = {"side": 1002}
+    mgr, _, stopped = _side_model_setup(monkeypatch, alive)
+    # Over the cap for as long as "side" is alive.
+    monkeypatch.setattr(memory_mod, "_total_model_rss_gb", lambda cfg: 5.0 if "side" in alive else 0.0)
+
+    asyncio.run(mgr.ensure_model_ready("big"))
+
+    assert stopped == ["side"]
+
+
+def test_model_with_may_evict_still_evicts_on_request(monkeypatch):
+    alive = {"big": 1001, "side": 1002}
+    mgr, _, stopped = _side_model_setup(monkeypatch, alive, available_gb=1.0, may_evict=True)
+
+    asyncio.run(mgr.ensure_model_ready("side"))
+
+    assert stopped == ["big"]

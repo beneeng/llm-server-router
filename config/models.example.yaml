@@ -269,7 +269,8 @@ models:
     source: mlx-community/gemma-4-E4B-it-qat-4bit
     backend: mlx-lm
     multimodal: true  # served by mlx-lm but accepts image_url content
-    memory_gb: 8  # ~3-4 GB weights (E4B ~2B active, 4-bit) + overhead
+    may_evict: false  # side model: never pushes another model out of RAM
+    memory_gb: 7  # measured footprint 6.8 GB (6.4 GB weights)
     defaults:
       temperature: 0.9
       top_p: 0.95
@@ -482,3 +483,37 @@ models:
   #   thinking: true
   #   lazy: true
   #   memory_gb: 88
+
+  # ── Inkling 2 Mini via MTPLX — looped MoE, 26B total / 3.4B active ─────────
+  # thinkingmachines/Inkling-2-Mini (Apache 2.0), text + image. MTPLX's
+  # "Optimized Quality" pack is the official NVFP4/MXFP8 weights unchanged
+  # (~20 GB) incl. vision tower and DSpark draft head. Needs mtplx >= 2.13.
+  # Pre-download: hf download Youssofal/Inkling-2-Mini-MTPLX-Optimized-Quality
+  # Reasoning effort: the template default is "high"; clients may send
+  # reasoning_effort low|medium|high|xhigh, --reasoning-effort sets the default.
+  # Only temperature 1.0 is vendor-specified (generation_config.json).
+  # Known MTPLX issues (Nov 2026): response_format json_schema skips thinking,
+  # thinking_budget is ignored. The model can get stuck in long reasoning loops,
+  # so keep max_tokens bounded. Does not fit next to a Flash-Next entry.
+  - name: inkling-2-mini-mtplx
+    source: Youssofal/Inkling-2-Mini-MTPLX-Optimized-Quality
+    backend: mtplx
+    thinking: true
+    lazy: true
+    # MTPLX fills its engine budget over a session (RAM session bank, up to 27 GB):
+    # measured 33 GB on one 127k prompt, 39 GB after 51 short requests, still rising.
+    memory_gb: 50  # --memory-limit 48G plus process overhead
+    extra_args:
+      - "--reasoning-effort"
+      - "medium"
+      - "--context-window"
+      - "131072"
+      - "--memory-limit"
+      - "48G"
+      - "--max-active-requests"
+      - "1"
+    defaults:
+      temperature: 1.0
+      top_p: 1.0
+      repetition_penalty: 1.0
+      max_tokens: 16384

@@ -366,6 +366,17 @@ def test_failed_job_reports_the_error(client, store):
     assert client.get(f"/v1/videos/{job_id}/content").status_code == 409
 
 
+def test_error_messages_do_not_reveal_the_home_directory(client, store):
+    job_id = _submit(client).json()["id"]
+    store.update(job_id, status="failed", error={
+        "code": "engine_failed", "message": f"missing {Path.home()}/models/x.safetensors",
+    })
+
+    error = client.get(f"/v1/videos/{job_id}").json()["error"]
+
+    assert error["message"] == "missing ~/models/x.safetensors"
+
+
 def test_content(client, store):
     job_id = _submit(client).json()["id"]
     assert client.get(f"/v1/videos/{job_id}/content").status_code == 409

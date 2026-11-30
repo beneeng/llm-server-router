@@ -8,7 +8,7 @@ import sys
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterator
 
 import psutil
 
@@ -65,6 +65,13 @@ def _proc_rss_bytes(pid: int) -> int:
         except Exception:
             pass
     return psutil.Process(pid).memory_info().rss
+
+
+def _pid_rss_gb(pid: int) -> float:
+    try:
+        return _proc_rss_bytes(pid) / (1024 ** 3)
+    except psutil.Error:
+        return 0.0
 
 
 def _available_memory_gb() -> float:
@@ -211,6 +218,7 @@ class MemoryManager:
 
         Only idle, unprotected models past their startup grace are stopped. A
         busy one is never interrupted for a job: the caller asks again later.
+        If stopping all of those would still not be enough, none is stopped.
         """
         async with self._lock:
             while True:
@@ -221,8 +229,17 @@ class MemoryManager:
                 victim = self._pick_lru_victim(skip="")
                 if victim is None:
                     return False
+                loop = asyncio.get_running_loop()
+                reclaimable = await loop.run_in_executor(None, self._reclaimable_gb)
+                if not self._fits(total_gb - reclaimable, available_gb + reclaimable, gb):
+                    return False
                 log.info("Evicting '%s' to make room for a video job (%.0f GB)", victim, gb)
                 await self._stop_victim(victim)
+
+    def _reclaimable_gb(self) -> float:
+        """Memory held by all models a job may currently stop."""
+        pids = _load_pids()
+        return sum(_pid_rss_gb(pids[name]) for name in self._evictable())
 
     async def _stop_victim(self, victim: str) -> None:
         loop = asyncio.get_running_loop()
@@ -362,7 +379,8 @@ class MemoryManager:
             )
             await self._stop_victim(victim)
 
-    def _pick_lru_victim(self, skip: str, busy_ok: bool = False) -> str | None:
+    def _evictable(self, skip: str = "", busy_ok: bool = False) -> Iterator[str]:
+        """Running models that may be stopped, least recently used first."""
         pids = _load_pids()
         now = time.monotonic()
         # `_lru` only knows models that were requested through this router
@@ -382,8 +400,10 @@ class MemoryManager:
                 continue
             pid = pids.get(name)
             if pid and _is_alive(pid):
-                return name
-        return None
+                yield name
+
+    def _pick_lru_victim(self, skip: str, busy_ok: bool = False) -> str | None:
+        return next(self._evictable(skip, busy_ok), None)
 
     def memory_report(self) -> list[dict]:
         pids = _load_pids()

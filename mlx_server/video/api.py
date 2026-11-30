@@ -77,6 +77,16 @@ def _plain(number: float | None) -> str | None:
     return None if number is None else f"{round(number, 3):g}"
 
 
+def _error(job: Job) -> dict | None:
+    """The job's error with the home directory shown as ~: engine messages quote
+    local paths, which would reveal the account name."""
+    if job.state.error is None:
+        return None
+    error = job.state.error.model_dump()
+    error["message"] = error["message"].replace(str(Path.home()), "~")
+    return error
+
+
 def job_object(job: Job, ttl_hours: float) -> dict:
     request, state = job.request, job.state
     out = state.output
@@ -96,7 +106,7 @@ def job_object(job: Job, ttl_hours: float) -> dict:
         "fps": (out.fps if out else None) or request.fps,
         "num_frames": (out.frames if out else None) or request.num_frames,
         "seed": request.seed,
-        "error": state.error.model_dump() if state.error else None,
+        "error": _error(job),
         "created_at": int(request.created_at),
         "completed_at": int(completed) if completed else None,
         "expires_at": int(completed + ttl_hours * 3600) if completed else None,

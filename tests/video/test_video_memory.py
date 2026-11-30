@@ -35,6 +35,10 @@ class Machine:
             lambda cfg: sum(self.sizes[n] for n in self.alive),
         )
         monkeypatch.setattr(memory_mod, "_available_memory_gb", self.available)
+        monkeypatch.setattr(
+            memory_mod, "_pid_rss_gb",
+            lambda pid: next(self.sizes[n] for n, p in self.alive.items() if p == pid),
+        )
 
     def available(self) -> float:
         used = sum(self.sizes[n] for n in self.alive) + sum(j.footprint_gb for j in self.jobs)
@@ -101,6 +105,22 @@ def test_job_never_stops_a_busy_model(monkeypatch):
     mgr.mark_busy("big")
     assert _reserve(mgr, 50) == (False, [])
     assert m.stopped == []
+
+
+def test_nothing_is_evicted_when_it_still_would_not_fit(monkeypatch):
+    """Stopping the small idle model cannot make room next to the busy one, so
+    it must not be thrown out on every retry."""
+    m = Machine(monkeypatch, big=86, judge=7)
+    mgr = m.manager()
+    mgr.mark_busy("big")
+    assert _reserve(mgr, 50) == (False, [])
+    assert m.stopped == []
+
+
+def test_only_as_many_models_as_needed_are_evicted(monkeypatch):
+    m = Machine(monkeypatch, old=40, recent=30)
+    assert _reserve(m.manager(), 50) == (True, [50])
+    assert m.stopped == ["old"]
 
 
 def test_job_never_stops_a_protected_model(monkeypatch):

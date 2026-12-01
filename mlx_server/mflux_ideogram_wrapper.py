@@ -21,8 +21,8 @@ progress counts denoising steps across all images.
 
 A client disconnect stops the generation at the next step.
 
-`sliders` picks slider LoRAs and their strength for one request; they apply to
-both transformers (see _mflux_sliders.py).
+`sliders` picks slider LoRAs and their strength for one request, `toggles` turns
+optional LoRAs on or off; they apply to both transformers (see _mflux_sliders.py).
 """
 from __future__ import annotations
 
@@ -76,6 +76,7 @@ class ImageGenRequest(BaseModel):
     seed: Optional[int] = None
     preset: Optional[str] = None  # V4_TURBO_12 | V4_DEFAULT_20 | V4_QUALITY_48
     sliders: Any = None  # {slider id: strength}
+    toggles: Any = None  # {toggle id: true/false}
 
 
 def _resolve_preset_and_steps(req: ImageGenRequest) -> tuple[str | None, int | None]:
@@ -117,7 +118,7 @@ def _generate_all(request: ImageGenRequest, cb: ProgressCallback, active: tuple 
         f"generate: prompt={request.prompt!r:.80}"
         f" n={request.n} preset={preset!r} steps={num_steps}"
         f" guidance={request.guidance_scale} size={width}x{height} seed={base_seed}"
-        f" sliders={ {s.id: v for s, v in active} }",
+        f" loras={ {s.id: v for s, v in active} }",
         flush=True,
     )
     _model.callbacks.register(cb)
@@ -221,7 +222,7 @@ async def generate_images(request: ImageGenRequest, http_req: Request, sse: bool
             flush=True,
         )
     try:
-        selection = prepare(request.sliders, request.prompt, _sliders, IDEOGRAM4)
+        selection = prepare(request.sliders, request.prompt, _sliders, IDEOGRAM4, toggles=request.toggles)
     except SliderRequestError as exc:
         return error_response(400, str(exc))
     request = request.model_copy(update={"prompt": selection.prompt})

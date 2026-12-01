@@ -1,11 +1,15 @@
-"""Slider LoRAs: adapters whose strength each image request picks (negative included).
+"""Slider and toggle LoRAs: adapters a request picks per call.
+
+A slider's strength is chosen by the request (negative included); a toggle is
+switched on or off by the request and has a fixed strength from the config. To
+the bank a toggle is a slider at that strength.
 
 Runs in the isolated `image` venv next to the wrappers. mlx and mflux are only
 imported inside the functions that need them, so the request rules can be used
 and tested without either.
 
-The server's sliders arrive as `--sliders <json>` (built from models.yaml), so a
-request can only name ids, never a file. A file is loaded on first use and its
+The server's sliders and toggles arrive as one `--sliders <json>` list (built from
+models.yaml), so a request can only name ids, never a file. A file is loaded on first use and its
 layers are cached; they are put on the transformer only for the duration of a
 generation that uses them. Without active sliders the model is untouched.
 
@@ -30,9 +34,15 @@ from typing import Any
 class Slider:
     id: str
     path: Path
-    min: float
-    max: float
+    min: float = 0.0
+    max: float = 0.0
     trigger: str | None = None
+    # Set for a toggle: the fixed strength while it is on (min and max are then unused).
+    scale: float | None = None
+
+    @property
+    def kind(self) -> str:
+        return "slider" if self.scale is None else "toggle"
 
 
 @dataclass(frozen=True)
@@ -62,17 +72,20 @@ class SliderLoadError(RuntimeError):
 
 @dataclass(frozen=True)
 class Selection:
-    active: tuple[tuple[Slider, float], ...]  # non-zero sliders, in configuration order
-    prompt: str                               # with the triggers of the active sliders
+    active: tuple[tuple[Slider, float], ...]  # non-zero sliders and toggles that are on, in configuration order
+    prompt: str                               # with the triggers of the active ones
 
 
 def load_sliders(text: str) -> dict[str, Slider]:
     """Parse the `--sliders` JSON and check the files, before any model is loaded."""
     result = {}
     for spec in json.loads(text):
-        slider = Slider(spec["id"], Path(spec["path"]), spec["min"], spec["max"], spec.get("trigger"))
+        if "scale" in spec:
+            slider = Slider(spec["id"], Path(spec["path"]), trigger=spec.get("trigger"), scale=spec["scale"])
+        else:
+            slider = Slider(spec["id"], Path(spec["path"]), spec["min"], spec["max"], spec.get("trigger"))
         if not slider.path.is_file():
-            raise SliderLoadError(f"slider {slider.id!r}: file not found: {slider.path}")
+            raise SliderLoadError(f"{slider.kind} {slider.id!r}: file not found: {slider.path}")
         result[slider.id] = slider
     return result
 
@@ -85,46 +98,70 @@ def add_sliders_argument(parser: argparse.ArgumentParser) -> None:
             raise argparse.ArgumentTypeError(str(e)) from e
 
     parser.add_argument("--sliders", type=parse, default=None,
-                        help="JSON list of slider LoRAs selectable per request (from models.yaml)")
+                        help="JSON list of slider and toggle LoRAs selectable per request (from models.yaml)")
 
 
 def prepare(raw: Any, prompt: str, sliders: dict[str, Slider] | None,
-            family: SliderFamily | None) -> Selection:
-    """Validate a request's `sliders` value and add the triggers to its prompt."""
-    if raw is None or (isinstance(raw, dict) and not raw):
+            family: SliderFamily | None, *, toggles: Any = None) -> Selection:
+    """Validate a request's `sliders` and `toggles` values and add the triggers to its prompt.
+
+    `sliders` is the model's registry of both kinds, sliders first.
+    """
+    fields = (("sliders", "slider", raw, "numbers"), ("toggles", "toggle", toggles, "true or false"))
+    for field, kind, value, what in fields:
+        if value is not None and not isinstance(value, dict):
+            raise SliderRequestError(f"{field} must be an object mapping {kind} ids to {what}")
+    if not raw and not toggles:
         return Selection((), prompt)
-    if not isinstance(raw, dict):
-        raise SliderRequestError("sliders must be an object mapping slider ids to numbers")
-    if family is None or not sliders:
-        raise SliderRequestError("this model has no sliders")
-    unknown = sorted(set(raw) - set(sliders))
-    if unknown:
-        raise SliderRequestError(f"unknown sliders: {', '.join(unknown)}. Available: {', '.join(sliders)}")
+
+    registry = sliders or {}
+    ids = {kind: [i for i, s in registry.items() if s.kind == kind] for _, kind, _, _ in fields}
+    for field, kind, value, _ in fields:
+        if not value:
+            continue
+        if family is None or not ids[kind]:
+            raise SliderRequestError(f"this model has no {field}")
+        unknown = sorted(set(value) - set(ids[kind]))
+        if unknown:
+            other = "toggle" if kind == "slider" else "slider"
+            hints = [f"{u!r} is a {other}, use {other}s" for u in unknown if u in ids[other]]
+            raise SliderRequestError(
+                f"unknown {field}: {', '.join(unknown)}. Available: {', '.join(ids[kind])}"
+                + (f" ({'; '.join(hints)})" if hints else ""))
 
     active = []
-    for slider in sliders.values():
-        if slider.id not in raw:
-            continue
-        value = raw[slider.id]
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise SliderRequestError(f"slider {slider.id!r} must be a number")
-        if not slider.min <= value <= slider.max:  # also false for NaN
-            raise SliderRequestError(f"slider {slider.id!r} must be between {slider.min} and {slider.max}")
-        if value != 0:
-            active.append((slider, float(value)))
+    for item in registry.values():
+        if item.kind == "slider":
+            if item.id not in (raw or {}):
+                continue
+            value = raw[item.id]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise SliderRequestError(f"slider {item.id!r} must be a number")
+            if not item.min <= value <= item.max:  # also false for NaN
+                raise SliderRequestError(f"slider {item.id!r} must be between {item.min} and {item.max}")
+            if value != 0:
+                active.append((item, float(value)))
+        else:
+            if item.id not in (toggles or {}):
+                continue
+            value = toggles[item.id]
+            if not isinstance(value, bool):
+                raise SliderRequestError(f"toggle {item.id!r} must be true or false")
+            if value:
+                active.append((item, float(item.scale)))
     return Selection(tuple(active), _with_triggers(prompt, [s for s, _ in active], family))
 
 
 def _with_triggers(prompt: str, active: list[Slider], family: SliderFamily) -> str:
-    missing: dict[str, str] = {}  # trigger -> first slider that needs it
+    missing: dict[str, Slider] = {}  # trigger -> first slider or toggle that needs it
     for slider in active:
         trigger = slider.trigger
         if trigger and not re.search(rf"(?<!\w){re.escape(trigger)}(?!\w)", prompt):
-            missing.setdefault(trigger, slider.id)
+            missing.setdefault(trigger, slider)
     if not missing:
         return prompt
     if family.json_captions and _is_json_object(prompt):
-        needed = ", ".join(f"{t!r} (slider {i!r})" for t, i in missing.items())
+        needed = ", ".join(f"{t!r} ({s.kind} {s.id!r})" for t, s in missing.items())
         raise SliderRequestError(
             f"include the trigger {needed} in the JSON caption; appending it would break the JSON")
     return " ".join([prompt.rstrip(), *missing])

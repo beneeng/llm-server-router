@@ -392,17 +392,18 @@ class Mflux(Backend):
 class SliderImageBackend(Backend):
     """An image engine whose wrapper applies slider LoRAs per request.
 
-    The wrapper gets the model's sliders at startup (`--sliders <json>`, see
-    _mflux_sliders.py), so requests name ids and never paths.
+    The wrapper gets the model's sliders and then its toggles at startup (one
+    `--sliders <json>` list, see _mflux_sliders.py; a toggle has a `scale` instead
+    of a range), so requests name ids and never paths.
     """
 
     supports_sliders = True
 
     def extra_flags(self, model: "ModelConfig") -> list[str]:
-        if not model.sliders:
+        if not model.sliders and not model.toggles:
             return []
         specs = [{"id": i, **d.model_dump(exclude_none=True, exclude={"description"})}
-                 for i, d in model.slider_defs()]
+                 for i, d in [*model.slider_defs(), *model.toggle_defs()]]
         return ["--sliders", json.dumps(specs)]
 
 

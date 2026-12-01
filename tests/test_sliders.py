@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from mlx_server import router
 from mlx_server.backends import BACKENDS
-from mlx_server.config import ModelConfig, ServerConfig, SliderDef, load_config
+from mlx_server.config import ModelConfig, ServerConfig, SliderDef, ToggleDef, load_config
 
 # Wrapper-side modules import their siblings by plain name (the script dir is on sys.path when run).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "mlx_server"))
@@ -32,10 +32,17 @@ def _def(**kw) -> dict:
     return {"path": "/loras/a.safetensors", "min": -2, "max": 2, **kw}
 
 
-def _config(model_sliders=("detail",), backend="krea2", registry=None) -> ServerConfig:
+def _toggle(**kw) -> dict:
+    return {"path": "/loras/t.safetensors", **kw}
+
+
+def _config(model_sliders=("detail",), backend="krea2", registry=None,
+            model_toggles=(), toggles=None) -> ServerConfig:
     return ServerConfig(
         sliders=registry if registry is not None else {"detail": _def()},
-        models=[ModelConfig(name="img", source="krea-2", backend=backend, sliders=list(model_sliders))],
+        toggles=toggles or {},
+        models=[ModelConfig(name="img", source="krea-2", backend=backend, sliders=list(model_sliders),
+                            toggles=list(model_toggles))],
     )
 
 
@@ -96,6 +103,67 @@ def test_exactly_these_backends_support_sliders():
     assert {name for name, b in BACKENDS.items() if b.supports_sliders} == SLIDER_BACKENDS
 
 
+# ── registry: toggles ────────────────────────────────────────────────────────
+
+def test_a_toggle_defaults_to_full_strength():
+    assert ToggleDef(**_toggle()).scale == 1.0
+
+
+def test_a_toggle_may_have_a_negative_scale_and_a_trigger():
+    toggle = ToggleDef(**_toggle(scale=-0.5, trigger=" tok "))
+    assert (toggle.scale, toggle.trigger) == (-0.5, "tok")
+
+
+@pytest.mark.parametrize("bad", [
+    {"path": "loras/t.safetensors"}, {"path": "org/repo:t.safetensors"}, {"path": "/loras/t.ckpt"},
+    {"scale": 0}, {"scale": float("nan")}, {"scale": float("inf")},
+    {"trigger": "  "},
+    {"min": -1}, {"max": 1},                  # a toggle has no range
+])
+def test_registry_rejects_bad_toggles(bad):
+    with pytest.raises(ValidationError):
+        ToggleDef(**_toggle(**bad))
+
+
+def test_model_may_reference_toggles():
+    cfg = _config(model_sliders=(), toggles={"grain": _toggle(scale=0.8)}, model_toggles=("grain",))
+    assert [(i, d.scale) for i, d in cfg.models[0].toggle_defs()] == [("grain", 0.8)]
+
+
+def test_model_may_only_reference_known_toggles():
+    with pytest.raises(ValidationError, match="unknown toggle.*nope"):
+        _config(model_toggles=("nope",))
+
+
+def test_model_may_not_list_a_toggle_twice():
+    with pytest.raises(ValidationError, match="more than once"):
+        _config(toggles={"t": _toggle()}, model_toggles=("t", "t"))
+
+
+@pytest.mark.parametrize("bad_id", ["", "-x", "a b", "a/b"])
+def test_registry_rejects_bad_toggle_ids(bad_id):
+    with pytest.raises(ValidationError, match="toggle id"):
+        _config(model_sliders=(), toggles={bad_id: _toggle()})
+
+
+def test_slider_and_toggle_ids_share_one_namespace():
+    # The wrapper caches loaded files per id.
+    with pytest.raises(ValidationError, match="both a slider and a toggle.*detail"):
+        _config(toggles={"detail": _toggle()})
+
+
+@pytest.mark.parametrize("backend", ["mflux", "moss-image", "qwen-image-21", "flux3-klein", "mlx-lm"])
+def test_backends_without_slider_support_reject_toggles(backend):
+    with pytest.raises(ValidationError, match="does not support"):
+        _config(model_sliders=(), backend=backend, toggles={"t": _toggle()}, model_toggles=("t",))
+
+
+def test_unresolved_toggles_are_never_silently_dropped():
+    lone = ModelConfig(name="img", source="krea-2", backend="krea2", toggles=["t"])
+    with pytest.raises(ValueError, match="ServerConfig"):
+        lone.toggle_defs()
+
+
 def test_load_config_reads_the_registry(tmp_path):
     path = tmp_path / "models.yaml"
     path.write_text(
@@ -107,10 +175,21 @@ def test_load_config_reads_the_registry(tmp_path):
     assert [d.path for _, d in cfg.models[0].slider_defs()] == ["/loras/a.safetensors"]
 
 
+def test_load_config_reads_the_toggle_registry(tmp_path):
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        "toggles:\n  grain: {path: /loras/t.safetensors, scale: 0.8, trigger: tok}\n"
+        "models:\n  - {name: img, source: krea-2, backend: krea2, toggles: [grain]}\n"
+    )
+    cfg = load_config(path)
+    assert [(i, d.scale) for i, d in cfg.models[0].toggle_defs()] == [("grain", 0.8)]
+
+
 def test_load_config_accepts_an_empty_registry_key(tmp_path):
     path = tmp_path / "models.yaml"
-    path.write_text("sliders:\nmodels: []\n")
-    assert load_config(path).sliders == {}
+    path.write_text("sliders:\ntoggles:\nmodels: []\n")
+    cfg = load_config(path)
+    assert cfg.sliders == {} and cfg.toggles == {}
 
 
 def test_example_slider_block_is_valid_once_uncommented():
@@ -119,12 +198,15 @@ def test_example_slider_block_is_valid_once_uncommented():
     import yaml
 
     text = (Path(__file__).resolve().parent.parent / "config" / "models.example.yaml").read_text()
-    block = text.split("# ── Slider LoRAs")[1].split("\nmodels:")[0]
+    block = text.split("# ── Slider and toggle LoRAs")[1].split("\nmodels:")[0]
     start = block.index("# sliders:")
     lines = [re.sub(r"^# ?", "", line) for line in block[start:].splitlines() if line.startswith("#")]
-    registry = yaml.safe_load("\n".join(lines))["sliders"]
-    cfg = _config(model_sliders=tuple(registry), registry=registry)
+    loaded = yaml.safe_load("\n".join(lines))
+    registry, toggles = loaded["sliders"], loaded["toggles"]
+    cfg = _config(model_sliders=tuple(registry), registry=registry,
+                  toggles=toggles, model_toggles=tuple(toggles))
     assert [i for i, _ in cfg.models[0].slider_defs()] == ["detail", "realism"]
+    assert [i for i, _ in cfg.models[0].toggle_defs()] == ["film-grain"]
 
 
 # ── backend argv ─────────────────────────────────────────────────────────────
@@ -148,6 +230,26 @@ def test_argv_carries_the_models_sliders_in_config_order(backend, monkeypatch):
 
 def test_argv_has_no_slider_flag_without_sliders(monkeypatch):
     assert "--sliders" not in _argv("krea2", _config(model_sliders=()), monkeypatch)
+
+
+
+def test_argv_lists_toggles_after_the_sliders(monkeypatch):
+    cfg = _config(model_sliders=("detail",), toggles={"grain": _toggle(scale=0.8, trigger="tk",
+                                                                      description="Grain")},
+                  model_toggles=("grain",))
+    argv = _argv("krea2", cfg, monkeypatch)
+    sent = json.loads(argv[argv.index("--sliders") + 1])
+    assert sent == [
+        {"id": "detail", "path": "/loras/a.safetensors", "min": -2.0, "max": 2.0},
+        {"id": "grain", "path": "/loras/t.safetensors", "scale": 0.8, "trigger": "tk"},
+    ]
+
+
+def test_a_model_with_only_toggles_still_gets_the_flag(monkeypatch):
+    cfg = _config(model_sliders=(), toggles={"grain": _toggle()}, model_toggles=("grain",))
+    argv = _argv("krea2", cfg, monkeypatch)
+    assert json.loads(argv[argv.index("--sliders") + 1]) == [
+        {"id": "grain", "path": "/loras/t.safetensors", "scale": 1.0}]
 
 
 def test_unresolved_sliders_are_never_silently_dropped(monkeypatch):
@@ -176,8 +278,10 @@ class _Memory:
 def routed(monkeypatch):
     cfg = ServerConfig(
         sliders={"detail": _def(trigger="tok", description="Detail"), "other": _def()},
+        toggles={"grain": _toggle(scale=0.8, trigger="tk", description="Grain")},
         models=[
             ModelConfig(name="with", source="krea-2", backend="krea2", sliders=["detail"]),
+            ModelConfig(name="toggled", source="krea-2", backend="krea2", toggles=["grain"]),
             ModelConfig(name="without", source="krea-2", backend="krea2"),
             ModelConfig(name="legacy", source="schnell", backend="mflux"),
             ModelConfig(name="llm", source="org/llm", backend="mlx-lm"),
@@ -239,6 +343,44 @@ def test_models_list_describes_sliders_without_paths(routed):
     assert "/loras/" not in r.text
 
 
+@pytest.mark.parametrize("model", ["with", "without", "legacy"])
+@pytest.mark.parametrize("path", ["/v1/images/generations", "/v1/images/edits"])
+def test_router_rejects_toggles_before_starting_the_model(routed, model, path):
+    client, memory, forwarded = routed
+    r = client.post(path, json={"model": model, "prompt": "p", "toggles": {"grain": True}})
+    assert r.status_code == 400
+    assert "no toggles" in r.json()["error"]["message"]
+    assert memory.started == [] and forwarded == []
+
+
+def test_router_rejects_sliders_on_a_model_that_only_has_toggles(routed):
+    client, memory, _ = routed
+    r = client.post("/v1/images/generations", json={"model": "toggled", "prompt": "p", "sliders": {"a": 1}})
+    assert r.status_code == 400 and "no sliders" in r.json()["error"]["message"]
+    assert memory.started == []
+
+
+@pytest.mark.parametrize("empty", [None, {}])
+def test_router_lets_empty_toggles_through(routed, empty):
+    client, memory, _ = routed
+    r = client.post("/v1/images/generations", json={"model": "without", "prompt": "p", "toggles": empty})
+    assert r.status_code == 200 and memory.started == ["without"]
+
+
+def test_router_forwards_toggles_untouched(routed):
+    client, _, forwarded = routed
+    r = client.post("/v1/images/generations", json={"model": "toggled", "prompt": "p", "toggles": {"zzz": 9}})
+    assert r.status_code == 200 and forwarded[0]["toggles"] == {"zzz": 9}
+
+
+def test_models_list_describes_toggles_without_paths(routed):
+    client, _, _ = routed
+    by_id = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
+    assert by_id["toggled"]["toggles"] == [{"id": "grain", "scale": 0.8, "trigger": "tk", "description": "Grain"}]
+    assert "sliders" not in by_id["toggled"] and "toggles" not in by_id["with"]
+    assert "/loras/" not in client.get("/v1/models").text
+
+
 # ── wrapper side: argument ───────────────────────────────────────────────────
 
 def _spec(tmp_path, **kw) -> dict:
@@ -257,6 +399,15 @@ def test_load_sliders_fails_on_a_missing_file(tmp_path):
     spec = {"id": "gone", "path": str(tmp_path / "gone.safetensors"), "min": -1, "max": 1}
     with pytest.raises(sliders.SliderLoadError, match="gone"):
         sliders.load_sliders(json.dumps([spec]))
+
+
+def test_load_sliders_reads_toggles_with_their_scale(tmp_path):
+    spec = _spec(tmp_path, id="t")
+    for key in ("min", "max"):
+        del spec[key]
+    loaded = sliders.load_sliders(json.dumps([_spec(tmp_path), {**spec, "scale": 0.7, "trigger": "tk"}]))
+    assert list(loaded) == ["a", "t"]
+    assert (loaded["a"].scale, loaded["t"].scale, loaded["t"].trigger) == (None, 0.7, "tk")
 
 
 # ── wrapper side: request rules ──────────────────────────────────────────────
@@ -365,3 +516,80 @@ def test_ideogram_appends_to_anything_that_is_not_a_json_caption(prompt):
 
 def test_other_families_treat_json_as_text():
     assert _triggered('{"a": 1}') == '{"a": 1} xTok'
+
+
+# ── wrapper side: toggles ────────────────────────────────────────────────────
+
+def _toggles(*specs: tuple[str, float, str | None]) -> dict:
+    return {i: sliders.Slider(i, Path(f"/loras/{i}.safetensors"), trigger=trigger, scale=scale)
+            for i, scale, trigger in specs}
+
+
+def _mixed(**kw) -> dict:
+    # Sliders first, then toggles: the order the backend writes `--sliders`.
+    return {**_registry(("a", None), ("b", None)), **_toggles(("t", 0.8, None), ("u", -1.0, None)), **kw}
+
+
+def _prep(sliders_raw=None, toggles_raw=None, prompt="a cat", registry=None, family=sliders.KREA2):
+    return sliders.prepare(sliders_raw, prompt, registry if registry is not None else _mixed(), family,
+                           toggles=toggles_raw)
+
+
+def test_a_true_toggle_is_applied_at_its_configured_scale():
+    assert _active(_prep(toggles_raw={"t": True, "u": True})) == [("t", 0.8), ("u", -1.0)]
+
+
+def test_false_and_missing_toggles_are_off():
+    selection = _prep(toggles_raw={"t": False}, registry=_toggles(("t", 0.8, "tk"), ("u", 1.0, "uk")))
+    assert selection.active == () and selection.prompt == "a cat"
+
+
+@pytest.mark.parametrize("raw,word", [
+    ([True], "object"), ("t", "object"), (True, "object"), (1, "object"),
+    ({"nope": True}, "nope"), ({"nope": False}, "nope"),
+    ({"t": 1}, "true or false"), ({"t": 0}, "true or false"), ({"t": 1.0}, "true or false"),
+    ({"t": "true"}, "true or false"), ({"t": None}, "true or false"), ({"t": [True]}, "true or false"),
+    ({"a": True}, "slider"),            # a slider named as a toggle
+])
+def test_bad_toggle_requests_are_rejected(raw, word):
+    with pytest.raises(sliders.SliderRequestError, match=word):
+        _prep(toggles_raw=raw)
+
+
+def test_a_toggle_named_as_a_slider_points_to_the_right_field():
+    with pytest.raises(sliders.SliderRequestError, match="'t' is a toggle"):
+        _prep(sliders_raw={"t": 1})
+
+
+def test_sliders_and_toggles_combine_in_configuration_order():
+    selection = _prep(sliders_raw={"b": -1, "a": 0.5}, toggles_raw={"u": True, "t": True})
+    assert _active(selection) == [("a", 0.5), ("b", -1.0), ("t", 0.8), ("u", -1.0)]
+
+
+def test_a_model_without_toggles_rejects_them():
+    for registry, family in ((_registry(("a", None)), sliders.KREA2), ({}, sliders.KREA2), (None, None)):
+        with pytest.raises(sliders.SliderRequestError, match="no toggles"):
+            _prep(toggles_raw={"t": True}, registry=registry, family=family)
+
+
+def test_a_model_with_only_toggles_rejects_sliders():
+    with pytest.raises(sliders.SliderRequestError, match="no sliders"):
+        _prep(sliders_raw={"a": 1}, registry=_toggles(("t", 0.8, None)))
+
+
+@pytest.mark.parametrize("empty", [None, {}])
+def test_empty_toggles_are_nothing(empty):
+    assert _prep(toggles_raw=empty, registry={}, family=None).active == ()
+
+
+def test_toggle_triggers_are_appended_once_with_slider_triggers():
+    registry = {**_registry(("a", "one")), **_toggles(("t", 1.0, "one"), ("u", 1.0, "two"))}
+    selection = _prep(sliders_raw={"a": 1}, toggles_raw={"t": True, "u": True}, registry=registry)
+    assert selection.prompt == "a cat one two"
+
+
+def test_a_json_caption_needs_the_toggle_trigger_too():
+    caption = json.dumps({"high_level_description": "a cat"})
+    with pytest.raises(sliders.SliderRequestError, match="toggle 't'.*caption"):
+        _prep(toggles_raw={"t": True}, prompt=caption, registry=_toggles(("t", 1.0, "xTok")),
+              family=sliders.IDEOGRAM4)

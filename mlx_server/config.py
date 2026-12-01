@@ -40,16 +40,13 @@ class ModelDefaults(BaseModel):
         return {k: v for k, v in self.model_dump().items() if v is not None}
 
 
-class SliderDef(BaseModel):
-    """One slider LoRA of the registry: a file whose strength each image request picks."""
+class _AdapterFile(BaseModel):
+    """What sliders and toggles share: a local LoRA file, an optional trigger and a description."""
 
     model_config = ConfigDict(extra="forbid")
 
     path: str
-    # Allowed strength range. 0 means off, so it is always inside.
-    min: float = Field(allow_inf_nan=False)
-    max: float = Field(allow_inf_nan=False)
-    # Phrase appended to the prompt while the slider is active.
+    # Phrase appended to the prompt while the adapter is active.
     trigger: str | None = None
     description: str | None = None
 
@@ -71,11 +68,32 @@ class SliderDef(BaseModel):
             raise ValueError("must not be blank")
         return v.strip() if v is not None else None
 
+
+class SliderDef(_AdapterFile):
+    """A slider LoRA: each image request picks its strength."""
+
+    # Allowed strength range. 0 means off, so it is always inside.
+    min: float = Field(allow_inf_nan=False)
+    max: float = Field(allow_inf_nan=False)
+
     @model_validator(mode="after")
     def _check_range(self) -> "SliderDef":
         if not (self.min <= 0 <= self.max and self.min < self.max):
             raise ValueError(f"need min <= 0 <= max and min < max, got min={self.min}, max={self.max}")
         return self
+
+
+class ToggleDef(_AdapterFile):
+    """An optional LoRA: each image request turns it on or off, at this fixed strength."""
+
+    scale: float = Field(default=1.0, allow_inf_nan=False)
+
+    @field_validator("scale")
+    @classmethod
+    def _not_zero(cls, v: float) -> float:
+        if v == 0:
+            raise ValueError("must not be 0 (that would be a toggle that does nothing)")
+        return v
 
 
 class ModelConfig(BaseModel):
@@ -126,10 +144,13 @@ class ModelConfig(BaseModel):
     # Ids from the top-level `sliders:` registry that requests to this image model
     # may use. Their order is the order of application and of appended triggers.
     sliders: list[str] = []
+    # Ids from the top-level `toggles:` registry; applied after the sliders.
+    toggles: list[str] = []
     # Assigned at load time by ServerConfig; stays 0 for job models.
     port: int = 0
-    # The definitions behind `sliders`, filled in by ServerConfig.
+    # The definitions behind `sliders` and `toggles`, filled in by ServerConfig.
     _slider_defs: dict[str, SliderDef] = PrivateAttr(default_factory=dict)
+    _toggle_defs: dict[str, ToggleDef] = PrivateAttr(default_factory=dict)
 
     @field_validator("source")
     @classmethod
@@ -179,14 +200,16 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_sliders(self) -> "ModelConfig":
-        if not self.sliders:
+        if not self.sliders and not self.toggles:
             return self
         if not BACKENDS[self.backend].supports_sliders:
             raise ValueError(
-                f"Model {self.name!r}: backend {self.backend!r} does not support sliders"
+                f"Model {self.name!r}: backend {self.backend!r} does not support sliders or toggles"
             )
         if len(set(self.sliders)) != len(self.sliders):
             raise ValueError(f"Model {self.name!r}: a slider is listed more than once")
+        if len(set(self.toggles)) != len(self.toggles):
+            raise ValueError(f"Model {self.name!r}: a toggle is listed more than once")
         return self
 
     def slider_defs(self) -> list[tuple[str, SliderDef]]:
@@ -197,6 +220,15 @@ class ModelConfig(BaseModel):
                 f"Model {self.name!r}: sliders {missing} are only resolved by ServerConfig"
             )
         return [(i, self._slider_defs[i]) for i in self.sliders]
+
+    def toggle_defs(self) -> list[tuple[str, ToggleDef]]:
+        """(id, definition) of this model's toggles, in `toggles` order."""
+        missing = [i for i in self.toggles if i not in self._toggle_defs]
+        if missing:
+            raise ValueError(
+                f"Model {self.name!r}: toggles {missing} are only resolved by ServerConfig"
+            )
+        return [(i, self._toggle_defs[i]) for i in self.toggles]
 
     @property
     def is_job(self) -> bool:
@@ -251,26 +283,35 @@ class ServerConfig(BaseModel):
     video_memory_wait_minutes: float = 60
     # Largest accepted request body of POST /v1/videos, uploads included.
     video_upload_limit_mb: int = 1024
-    # Registry of slider LoRAs; image models pick from it with their `sliders:` list.
+    # Registries of slider and toggle LoRAs; image models pick from them with their
+    # `sliders:` and `toggles:` lists. One id space: the wrapper caches files per id.
     sliders: dict[str, SliderDef] = {}
+    toggles: dict[str, ToggleDef] = {}
     models: list[ModelConfig] = []
 
     @model_validator(mode="after")
-    def resolve_sliders(self) -> "ServerConfig":
-        for slider_id in self.sliders:
-            if not _SLIDER_ID.fullmatch(slider_id):
-                raise ValueError(
-                    f"Invalid slider id {slider_id!r}: use letters, digits, '.', '_' and '-', "
-                    "starting with a letter or digit"
-                )
+    def resolve_adapters(self) -> "ServerConfig":
+        for kind, registry in (("slider", self.sliders), ("toggle", self.toggles)):
+            for adapter_id in registry:
+                if not _SLIDER_ID.fullmatch(adapter_id):
+                    raise ValueError(
+                        f"Invalid {kind} id {adapter_id!r}: use letters, digits, '.', '_' and '-', "
+                        "starting with a letter or digit"
+                    )
+        both = sorted(set(self.sliders) & set(self.toggles))
+        if both:
+            raise ValueError(f"Ids must be unique, but an id is both a slider and a toggle: {both}")
         for model in self.models:
-            unknown = [i for i in model.sliders if i not in self.sliders]
-            if unknown:
-                raise ValueError(
-                    f"Model {model.name!r}: unknown slider(s) {unknown}. "
-                    f"Defined: {sorted(self.sliders)}"
-                )
+            for kind, wanted, registry in (("slider", model.sliders, self.sliders),
+                                           ("toggle", model.toggles, self.toggles)):
+                unknown = [i for i in wanted if i not in registry]
+                if unknown:
+                    raise ValueError(
+                        f"Model {model.name!r}: unknown {kind}(s) {unknown}. "
+                        f"Defined: {sorted(registry)}"
+                    )
             model._slider_defs = {i: self.sliders[i] for i in model.sliders}
+            model._toggle_defs = {i: self.toggles[i] for i in model.toggles}
         return self
 
     @model_validator(mode="after")
@@ -313,5 +354,6 @@ def load_config(path: Path = CONFIG_PATH) -> ServerConfig:
     return ServerConfig(
         **server_raw,
         sliders=raw.get("sliders") or {},
+        toggles=raw.get("toggles") or {},
         models=[ModelConfig(**m) for m in models_raw],
     )

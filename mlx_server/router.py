@@ -144,11 +144,16 @@ async def list_models() -> JSONResponse:
     data = []
     for m in cfg.models:
         entry: dict = {"id": m.name, "object": "model", "owned_by": "mlx-community"}
+        # What a client needs to use them; never the file paths.
         if m.sliders:
-            # What a client needs to use them; never the file paths.
             entry["sliders"] = [
                 {"id": i, **d.model_dump(exclude_none=True, exclude={"path"})}
                 for i, d in m.slider_defs()
+            ]
+        if m.toggles:
+            entry["toggles"] = [
+                {"id": i, **d.model_dump(exclude_none=True, exclude={"path"})}
+                for i, d in m.toggle_defs()
             ]
         data.append(entry)
     return JSONResponse({"object": "list", "data": data})
@@ -210,17 +215,18 @@ async def proxy(path: str, request: Request) -> Response:
             }},
         )
 
-    # --- sliders on a model without any: reject before starting or evicting models.
+    # --- sliders/toggles on a model without any: reject before starting or evicting models.
     # Ids and values are checked by the model server.
-    if (model_cfg.modality == "image" and isinstance(body, dict)
-            and body.get("sliders") not in (None, {}) and not model_cfg.sliders):
-        return JSONResponse(
-            status_code=400,
-            content={"error": {
-                "message": f"Model '{model_name}' has no sliders.",
-                "type": "invalid_request_error",
-            }},
-        )
+    if model_cfg.modality == "image" and isinstance(body, dict):
+        for field in ("sliders", "toggles"):
+            if body.get(field) not in (None, {}) and not getattr(model_cfg, field):
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": {
+                        "message": f"Model '{model_name}' has no {field}.",
+                        "type": "invalid_request_error",
+                    }},
+                )
 
     # --- on-demand start + LRU eviction ---
     try:

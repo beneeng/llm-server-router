@@ -21,8 +21,8 @@ The done event contains all N images. Batch cannot be aborted mid-generation.
 All mflux2 model entries (flux2-klein-fast, flux2-klein-hifi, etc.)
 can be used for both txt2img and img2img without any model-ID change.
 
-`sliders` picks slider LoRAs and their strength for one request (see
-_mflux_sliders.py), on every path above.
+`sliders` picks slider LoRAs and their strength for one request, `toggles` turns
+optional LoRAs on or off (see _mflux_sliders.py), on every path above.
 """
 from __future__ import annotations
 
@@ -98,6 +98,7 @@ class ImageGenRequest(BaseModel):
     height: Optional[int] = None
     seed: Optional[int] = None
     sliders: Any = None  # {slider id: strength}
+    toggles: Any = None  # {toggle id: true/false}
 
 
 class ProgressCallback:
@@ -618,7 +619,7 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request, active:
 
 async def _handle(request: ImageGenRequest, http_req: Request, sse: bool):
     try:
-        selection = prepare(request.sliders, request.prompt, _sliders, FLUX2)
+        selection = prepare(request.sliders, request.prompt, _sliders, FLUX2, toggles=request.toggles)
     except SliderRequestError as exc:
         return error_response(400, str(exc))
     request = request.model_copy(update={"prompt": selection.prompt})

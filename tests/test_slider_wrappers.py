@@ -29,9 +29,12 @@ from test_mflux_image_wrappers import SPECS, FakeKlein, FakeModel, _png_b64, _ss
 REGISTRY = {
     "detail": sliders.Slider("detail", Path("/loras/d.safetensors"), -2.0, 2.0),
     "real": sliders.Slider("real", Path("/loras/r.safetensors"), -2.0, 2.0, trigger="xTok"),
+    "grain": sliders.Slider("grain", Path("/loras/g.safetensors"), trigger="xGrain", scale=0.8),
 }
 WANT = {"real": -1, "detail": 1.5}
 APPLIED = [("detail", 1.5), ("real", -1.0)]
+TOGGLE = {"grain": True}
+APPLIED_ALL = [*APPLIED, ("grain", 0.8)]
 LOAD_ERROR = sliders.SliderLoadError("slider 'detail' cannot be loaded: broken")
 
 
@@ -170,6 +173,52 @@ def test_core_servers_without_sliders_reject_them(label):
 
 
 @pytest.mark.parametrize("sse", [False, True])
+def test_core_applies_toggles_with_sliders(sse):
+    model, bank = FakeModel(), FakeBank()
+    seen = _record(model, bank)
+    r = _core(model, bank).post(f"/v1/images/generations{'?sse=true' if sse else ''}",
+                                json={"prompt": "cat", "n": 2, "steps": 1, "sliders": WANT, "toggles": TOGGLE})
+    data = _result(r, sse)
+    assert bank.scopes == [APPLIED_ALL] and not bank.open
+    assert seen == [(True, "cat xTok xGrain")] * 2
+    assert [d["revised_prompt"] for d in data] == ["cat xTok xGrain"] * 2
+
+
+@pytest.mark.parametrize("extra", [{"toggles": {"grain": False}}, {"toggles": {}}, {"toggles": None}])
+def test_core_with_toggles_off_leaves_the_bank_alone(extra):
+    model, bank = FakeModel(), FakeBank(error=AssertionError("must not be used"))
+    r = _core(model, bank).post("/v1/images/generations", json={"prompt": "cat", **extra})
+    assert r.status_code == 200 and model.calls[0]["prompt"] == "cat"
+
+
+def test_core_edit_uses_toggles():
+    model, bank = FakeModel(), FakeBank()
+    seen = _record(model, bank)
+    r = _core(model, bank).post("/v1/images/edits",
+                                json={"prompt": "cat", "images": [_png_b64(32, 32)], "toggles": TOGGLE})
+    assert r.status_code == 200 and seen == [(True, "cat xGrain")] and bank.scopes == [[("grain", 0.8)]]
+
+
+@pytest.mark.parametrize("bad", [{"nope": True}, {"grain": 1}, {"grain": "true"}, {"detail": True}, [True]])
+def test_core_bad_toggles_are_a_400_before_anything_happens(bad, tmp_path, monkeypatch):
+    monkeypatch.setattr(core.tempfile, "tempdir", str(tmp_path))
+    model, bank = FakeModel(), FakeBank()
+    r = _core(model, bank).post("/v1/images/edits",
+                                json={"prompt": "p", "images": [_png_b64(32, 32)], "toggles": bad})
+    assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
+    assert model.calls == [] and bank.scopes == [] and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("label,registry", [("moss-image", None), ("krea2", {"detail": REGISTRY["detail"]})])
+def test_core_servers_without_toggles_reject_them(label, registry):
+    model = FakeModel()
+    r = _core(model, None, label=label, registry=registry).post(
+        "/v1/images/generations", json={"prompt": "p", "toggles": TOGGLE})
+    assert r.status_code == 400 and "no toggles" in r.json()["error"]["message"]
+    assert model.calls == []
+
+
+@pytest.mark.parametrize("sse", [False, True])
 def test_core_reports_a_broken_slider(sse):
     model = FakeModel()
     r = _core(model, FakeBank(error=LOAD_ERROR)).post(
@@ -230,6 +279,22 @@ def test_ideogram_applies_sliders_around_all_images(ideo, sse):
 def test_ideogram_bad_slider_requests_are_a_400(ideo, body, sse):
     r = _post(ideo.client, body, sse)
     assert r.status_code == 400
+    assert ideo.model.calls == [] and ideo.bank.scopes == []
+
+
+@pytest.mark.parametrize("sse", [False, True])
+def test_ideogram_applies_toggles_with_sliders(ideo, sse):
+    r = _post(ideo.client, {"prompt": "cat", "n": 2, "steps": 1, "sliders": WANT, "toggles": TOGGLE}, sse)
+    data = _result(r, sse)
+    assert ideo.bank.scopes == [APPLIED_ALL] and not ideo.bank.open
+    assert {d["revised_prompt"] for d in data} == {"cat xTok xGrain"}
+
+
+@pytest.mark.parametrize("sse", [False, True])
+def test_ideogram_bad_toggles_are_a_400(ideo, sse):
+    for body in ({"prompt": "p", "toggles": {"grain": 1}},
+                 {"prompt": '{"high_level_description": "a cat"}', "toggles": TOGGLE}):
+        assert _post(ideo.client, body, sse).status_code == 400
     assert ideo.model.calls == [] and ideo.bank.scopes == []
 
 
@@ -297,6 +362,30 @@ def test_mflux2_without_sliders_builds_no_bank(klein, path):
     r, sse = klein.post(path)
     _result(r, sse)
     assert klein.made == []
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_mflux2_applies_toggles_on_every_path(klein, path):
+    seen = _record(klein.model, klein.bank)
+    r, sse = klein.post(path, sliders=WANT, toggles=TOGGLE)
+    data = _result(r, sse)
+    assert klein.bank.scopes == [APPLIED_ALL] and not klein.bank.open
+    assert seen == [(True, "cat xTok xGrain")] * len(data)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_mflux2_with_toggles_off_builds_no_bank(klein, path):
+    r, sse = klein.post(path, toggles={"grain": False})
+    _result(r, sse)
+    assert klein.made == []
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_mflux2_rejects_bad_toggles_before_writing_files(klein, path, tmp_path, monkeypatch):
+    monkeypatch.setattr(klein.w.tempfile, "tempdir", str(tmp_path))
+    r, _ = klein.post(path, toggles={"grain": "yes"})
+    assert r.status_code == 400
+    assert klein.model.calls == [] and list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("path", PATHS)

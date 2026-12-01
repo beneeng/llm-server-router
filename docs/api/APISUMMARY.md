@@ -103,22 +103,27 @@ SSE events (each line: `data: <json>\n\n`):
 | done | `{"type":"done","created":N,"data":[{"b64_json":"...","revised_prompt":"..."}]}` | all |
 | error | `{"type":"error","message":"..."}` | all |
 
-### Slider LoRAs (mflux2, mflux-ideogram, krea2)
+### Slider and toggle LoRAs (mflux2, mflux-ideogram, krea2)
 
 ```bash
 curl -s http://localhost:6300/v1/models   # entries with "sliders": [{id, min, max, trigger?, description?}]
+                                          # and "toggles": [{id, scale, trigger?, description?}]
 
 curl -X POST http://localhost:6300/v1/images/generations \
   -H "Content-Type: application/json" \
-  -d '{"model":"krea2-turbo","prompt":"a portrait","seed":42,"sliders":{"krea2-detail":1.5,"krea2-realism":-1}}'
+  -d '{"model":"krea2-turbo","prompt":"a portrait","seed":42,
+       "sliders":{"krea2-detail":1.5,"krea2-realism":-1},"toggles":{"film-grain":true}}'
 ```
 
 - Value = raw LoRA scale inside the slider's `min`..`max`; negative values allowed. 0 / omitted = off.
+- Toggle = an optional LoRA at a fixed strength (`scale` from the config): `true` = on, `false` / omitted = off. Only
+  booleans are accepted. Triggers work as for sliders; sliders and toggles combine (toggles are applied after sliders).
 - Works on generations and edits, for all `n` images. OpenAI SDK clients pass it via `extra_body`.
 - An active slider's `trigger` is appended to the prompt unless already there; `revised_prompt` shows the result.
   Ideogram JSON captions: write the trigger into the caption yourself (400 otherwise).
-- 400: model without sliders, unknown id, out of range, not a number. 500: the configured file cannot be used.
-- First use of a slider reads its file (a few seconds); it stays cached until the model restarts.
+- 400: model without sliders / toggles, unknown id, out of range, not a number (not a boolean for a toggle).
+  500: the configured file cannot be used.
+- First use of a slider or toggle reads its file (a few seconds); it stays cached until the model restarts.
 
 Config (`models.yaml`; restart the router after changes):
 
@@ -134,6 +139,13 @@ models:
   - name: krea2-turbo
     backend: krea2
     sliders: [krea2-detail]    # ids this model offers, in application order
+    toggles: [film-grain]
+toggles:                       # registry; ids are unique across sliders and toggles
+  film-grain:
+    path: ~/.local/share/mlx/loras/film_grain.safetensors
+    scale: 0.8                 # strength while on (default 1, not 0)
+    trigger: xFilmGrain        # optional
+    description: Film grain    # optional
 ```
 
 ### Ideogram 4 (mflux-ideogram backend)

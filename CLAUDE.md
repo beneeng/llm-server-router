@@ -392,9 +392,11 @@ wrapper imports `from mflux import Flux1`, which fails since 0.18 already; no co
   `models.example.yaml`, `memory_gb` estimated).
   Krea-2 repos are gated. Pre-download with `hf download`: ~27-62 GB each, beyond the 120 s port timeout.
 
-**Slider LoRAs (`_mflux_sliders.py`; krea2, mflux2, mflux-ideogram)** - registry `sliders:` at the top of models.yaml,
-per-model `sliders: [ids]`, request field `sliders: {id: scale}`. The wrapper gets the definitions as `--sliders <json>`
-(requests name ids, never paths). Layers are read once per model process and put on the transformer only while a request
+**Slider and toggle LoRAs (`_mflux_sliders.py`; krea2, mflux2, mflux-ideogram)** - registry `sliders:` at the top of
+models.yaml, per-model `sliders: [ids]`, request field `sliders: {id: scale}`. A toggle is the same with a fixed strength:
+registry `toggles:` (`scale`, default 1), per-model `toggles: [ids]`, request field `toggles: {id: bool}`; for the bank it
+is a slider at `scale` (`Slider.scale` is set), ids are unique across both registries because files are cached per id.
+The wrapper gets the definitions of both as one `--sliders <json>` list (requests name ids, never paths). Layers are read once per model process and put on the transformer only while a request
 uses them, as `FusedLoRALinear(base, static adapters + sliders)`; without active sliders the model is untouched.
 - Never go through `LoRALoader.load_and_apply_lora` here: it bakes by default (irreversible, strength frozen) and only
   warns about unmatched keys. The bank calls the private `_apply_lora_with_mapping` to reject partial matches; check a

@@ -29,8 +29,9 @@ SSE progress via ?sse=true (same event format as mflux2):
 With n>1 the images are generated one after another (seeds seed, seed+1, ...);
 progress counts denoising steps across all of them.
 
-`sliders` (families with a `slider_family`) picks slider LoRAs and their strength
-for this request; see _mflux_sliders.py.
+`sliders` and `toggles` (families with a `slider_family`) pick slider LoRAs with
+their strength and switch optional LoRAs on or off for this request; see
+_mflux_sliders.py.
 """
 from __future__ import annotations
 
@@ -87,6 +88,8 @@ class ImageGenRequest(BaseModel):
     seed: Optional[int] = None
     # {slider id: strength}. Untyped so that every mistake is our 400, never coerced.
     sliders: Any = None
+    # {toggle id: true/false}, likewise untyped.
+    toggles: Any = None
     # Family-specific (see EXTRA_FIELDS).
     scheduler: Optional[str] = None
     step_cache_ratio: Optional[float] = None
@@ -210,7 +213,7 @@ class _Job:
             if not req.images:
                 raise BadRequest("image_strength needs a reference image in `images`")
         try:
-            selection = prepare(req.sliders, req.prompt, sliders, spec.slider_family)
+            selection = prepare(req.sliders, req.prompt, sliders, spec.slider_family, toggles=req.toggles)
         except SliderRequestError as e:
             raise BadRequest(str(e)) from e
         self.active = selection.active
@@ -318,7 +321,7 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
         print(
             f"[{spec.label}] {'edit' if req.images else 'generate'}{'(sse)' if sse else ''}:"
             f" prompt={job.prompt!r:.80} n={req.n} seeds={job.seeds[0]}..{job.seeds[-1]}"
-            f" sliders={ {s.id: v for s, v in job.active} }"
+            f" loras={ {s.id: v for s, v in job.active} }"
             f" kwargs={ {k: v for k, v in job.kwargs.items() if k not in ('prompt', 'negative_prompt', 'image_path', 'image_paths')} }",
             flush=True,
         )

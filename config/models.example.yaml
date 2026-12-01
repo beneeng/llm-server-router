@@ -24,11 +24,14 @@ server:
   video_upload_limit_mb: 1024     # largest request body, uploads included
 
 
-# ── Slider LoRAs (backends krea2, mflux2, mflux-ideogram) ────────────────────
-# LoRAs whose strength every image request picks, negative values included:
+# ── Slider and toggle LoRAs (backends krea2, mflux2, mflux-ideogram) ─────────
+# Sliders: LoRAs whose strength every image request picks, negative values included:
 #   {"model": "krea2", "prompt": "...", "sliders": {"detail": 1.5}}
-# A model lists the ids it offers in its own `sliders: [detail, ...]`. 0 or left
-# out = not applied. `trigger` is appended to the prompt while the slider is
+# Toggles: optional LoRAs a request turns on or off, at the fixed `scale` (default 1):
+#   {"model": "krea2", "prompt": "...", "toggles": {"film-grain": true}}
+# A model lists the ids it offers in its own `sliders: [detail, ...]` and
+# `toggles: [film-grain, ...]`; ids are unique across both blocks. 0 / false / left
+# out = not applied. `trigger` is appended to the prompt while the LoRA is
 # active. min/max: the range the file was made for (see its model card).
 # Only local .safetensors files; loaded on first use and cached until the model
 # restarts. After editing this block restart the router (mlx stop && mlx start).
@@ -43,6 +46,12 @@ server:
 #     min: -2
 #     max: 2
 #     trigger: xTriggerWord
+# toggles:
+#   film-grain:
+#     path: ~/.local/share/mlx/loras/film_grain.safetensors
+#     scale: 0.8
+#     trigger: xFilmGrain
+#     description: Film grain
 
 
 models:

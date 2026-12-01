@@ -135,6 +135,7 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `krea2` | `krea2_wrapper.py` (core: `_mflux_image_app.py`) | `image` → `~/.local/share/mlx/venvs/image/` |
 | `moss-image` | `moss_image_wrapper.py` (core: `_mflux_image_app.py`) | `image` → `~/.local/share/mlx/venvs/image/` |
 | `qwen-image-21` | `qwen21_wrapper.py` (core: `_mflux_image_app.py`) | `image` → `~/.local/share/mlx/venvs/image/` |
+| `flux3-klein` | `flux3_wrapper.py` (core: `_mflux_image_app.py`, model: `_mflux_flux3_model.py`) | `image` → `~/.local/share/mlx/venvs/image/` |
 
 Text wrappers (`mlx-lm`/`mlx-vlm`) monkeypatch + delegate to the upstream
 `mlx_lm.server` / `mlx_vlm.server`. Self-hosted wrappers (`mlx-audio`/`mflux`,
@@ -374,7 +375,7 @@ Notes:
 - The paged SSD KV cache is capped (`Omlx.SSD_CACHE_MAX`, 32GB) and lives under the alias dir; oMLX's default is unbounded.
 - Keep the plain trunk-only abliterated variants away from it: it needs the MTP head in the checkpoint.
 
-**mflux image env (`image`: mflux2, mflux-ideogram, krea2, moss-image, qwen-image-21)** - one env, one pin
+**mflux image env (`image`: mflux2, mflux-ideogram, krea2, moss-image, qwen-image-21, flux3-klein)** - one env, one pin
 (`backends.MFLUX_PIN`, mflux==0.24.0 since 2026-12-01; rollback list `~/.local/share/mlx/venvs/image-mflux-0.18.0.freeze.txt`).
 Auto-provisioning only creates a missing env, so a bump is `pip install mflux==X` in the env plus
 `MLX_IMAGE_ENV=~/.local/share/mlx/venvs/image pytest tests/test_mflux_image_env.py`, which checks every class and
@@ -385,7 +386,11 @@ wrapper imports `from mflux import Flux1`, which fails since 0.18 already; no co
   passed, so mflux's per-model defaults apply (keep steps/guidance out of their config `defaults`: Qwen 2.1 Turbo
   rejects guidance != 1). Edits render at the reference image's size because the router merges width/height defaults
   into every body. Unsupported fields and edits on moss-image are 400s, mflux `ValueError`s too.
-- Not live-tested yet (weights not downloaded, entries commented out in `models.example.yaml`, `memory_gb` estimated).
+- `flux3-klein` uses the same core with `max_reference_images=10` and no negative prompt. mflux splits txt2img and edit
+  into two classes over the same weights; `_mflux_flux3_model.py` combines them so one load serves both. The example
+  entry is active but not live-tested (weights gated and not downloaded, `memory_gb` estimated).
+- krea2/moss-image/qwen-image-21 are not live-tested yet (weights not downloaded, entries commented out in
+  `models.example.yaml`, `memory_gb` estimated).
   Krea-2 repos are gated. Pre-download with `hf download`: ~27-62 GB each, beyond the 120 s port timeout.
 
 **Gemma 4 repetition collapse** — separate structural bug triggered by large system prompts (>10K chars) or many tool definitions (>5-6). Not fixable with `repetition_penalty`. Gemma is excluded from opencode; use via Pi harness or direct curl.

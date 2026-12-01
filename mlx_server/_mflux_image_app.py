@@ -1,4 +1,4 @@
-"""Shared server for single-class mflux image families (Krea 2, MOSS-Image, Qwen-Image 2.1).
+"""Shared server for single-class mflux image families (Krea 2, MOSS-Image, Qwen-Image 2.1, FLUX 3 klein).
 
 Each family wrapper (`krea2_wrapper.py`, ...) only declares a `FamilySpec` and
 calls `main(spec)`. This module runs in the isolated `image` venv; mflux itself is
@@ -16,6 +16,8 @@ Request handling rules:
   - An edit renders at the reference image's size (the router merges generation
     defaults such as 1024x1024 into every body, so width/height cannot tell a
     caller's wish from a config default). mflux snaps sizes to its own grid.
+  - A multi-reference family (`max_reference_images`) gets `image_paths` and no
+    size on an edit: mflux derives it from the first reference.
   - Fields the family does not accept, and editing on a txt2img-only family,
     are rejected with 400, never silently dropped. A ValueError raised by mflux
     (e.g. Qwen's step/guidance check) is a 400 with mflux's message.
@@ -95,6 +97,9 @@ class FamilySpec:
     # Adds family-specific CLI flags and maps parsed args to extra __init__ kwargs.
     add_args: Callable[[argparse.ArgumentParser], None] | None = None
     init_kwargs: Callable[[argparse.Namespace], dict] = field(default=lambda args: {})
+    # Set for models that take `image_paths` (1..N, no image_strength) instead of one `image_path`.
+    max_reference_images: int | None = None
+    supports_negative_prompt: bool = True
 
 
 class BadRequest(Exception):
@@ -176,8 +181,17 @@ class _Job:
             raise BadRequest(f"{spec.label} does not support image editing (text-to-image only)")
         if edit_endpoint and not req.images:
             raise BadRequest("/v1/images/edits needs at least one image in `images`")
-        if req.images and len(req.images) > 1:
-            raise BadRequest(f"{spec.label} takes exactly one reference image")
+        max_images = spec.max_reference_images or 1
+        if req.images and len(req.images) > max_images:
+            limit = "exactly one reference image" if max_images == 1 else f"at most {max_images} reference images"
+            raise BadRequest(f"{spec.label} takes {limit}")
+        if req.negative_prompt and not spec.supports_negative_prompt:
+            raise BadRequest(f"{spec.label} does not accept: negative_prompt")
+        if req.image_strength is not None:
+            if spec.max_reference_images is not None:
+                raise BadRequest(f"{spec.label} does not accept: image_strength")
+            if not req.images:
+                raise BadRequest("image_strength needs a reference image in `images`")
 
         kw: dict[str, Any] = {"prompt": req.prompt}
         if req.steps is not None:
@@ -191,8 +205,10 @@ class _Job:
             if v is not None:
                 kw[f] = tuple(v) if f == "uncond_skip_layers" else v
 
-        if req.images:
-            path = self._write_image(req.images[0])
+        if req.images and spec.max_reference_images is not None:
+            kw["image_paths"] = [self._write_image(b64, i) for i, b64 in enumerate(req.images)]
+        elif req.images:
+            path = self._write_image(req.images[0], 0)
             from PIL import Image
             with Image.open(path) as im:
                 kw["width"], kw["height"] = im.size
@@ -200,8 +216,6 @@ class _Job:
             if req.image_strength is not None:
                 kw["image_strength"] = req.image_strength
         else:
-            if req.image_strength is not None:
-                raise BadRequest("image_strength needs a reference image in `images`")
             dims = (req.width, req.height) if req.width and req.height else _parse_size(req.size)
             if dims:
                 kw["width"], kw["height"] = dims
@@ -210,11 +224,12 @@ class _Job:
         self.seeds = [base + i for i in range(req.n)]
         self.kwargs = kw
 
-    def _write_image(self, b64: str) -> str:
+    def _write_image(self, b64: str, index: int) -> str:
         try:
             data = base64.b64decode(b64, validate=True)
         except ValueError:
-            raise BadRequest("images[0] is not valid base64")
+            self.cleanup()  # earlier references
+            raise BadRequest(f"images[{index}] is not valid base64")
         f = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
         f.write(data)
         f.close()
@@ -225,7 +240,7 @@ class _Job:
                 im.verify()
         except Exception:
             self.cleanup()
-            raise BadRequest("images[0] is not a readable image")
+            raise BadRequest(f"images[{index}] is not a readable image")
         return f.name
 
     def cleanup(self) -> None:
@@ -276,7 +291,7 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
         print(
             f"[{spec.label}] {'edit' if req.images else 'generate'}{'(sse)' if sse else ''}:"
             f" prompt={req.prompt!r:.80} n={req.n} seeds={job.seeds[0]}..{job.seeds[-1]}"
-            f" kwargs={ {k: v for k, v in job.kwargs.items() if k not in ('prompt', 'negative_prompt', 'image_path')} }",
+            f" kwargs={ {k: v for k, v in job.kwargs.items() if k not in ('prompt', 'negative_prompt', 'image_path', 'image_paths')} }",
             flush=True,
         )
         loop = asyncio.get_running_loop()

@@ -87,7 +87,7 @@ curl -X POST http://localhost:6300/v1/images/generations \
   | python3 -c "import sys,json,base64; open('out.png','wb').write(base64.b64decode(json.load(sys.stdin)['data'][0]['b64_json']))"
 ```
 
-### SSE streaming (mflux2, mflux-ideogram, krea2, moss-image, qwen-image-21 — append `?sse=true`)
+### SSE streaming (mflux2, mflux-ideogram, krea2, moss-image, qwen-image-21, flux3-klein — append `?sse=true`)
 
 ```bash
 curl -X POST "http://localhost:6300/v1/images/generations?sse=true" \
@@ -138,7 +138,16 @@ A field the backend does not take is a 400, not ignored. mflux's own checks (e.g
 limits) come back as 400 with mflux's message (as an `error` event under SSE). `moss-image` is text-to-image only:
 `images` or `/v1/images/edits` is a 400.
 
-### Image-to-image editing (mflux2, krea2, qwen-image-21)
+### FLUX 3 Image Klein (backend `flux3-klein`)
+
+Config entry (`models.example.yaml`): `flux3-klein` (distilled, 16 steps; the Base variant defaults to 50 steps).
+Text-to-image and editing with 1-10 reference images in `images` (either endpoint). An edit takes its size from the
+first reference (width/height/size are ignored); references are downscaled by mflux (about 4 MP for a single one,
+1 MP each for several). `guidance_scale` is Base only. `negative_prompt`, `image_strength`, the family-specific fields
+above, more than 10 images and `guidance_scale` on the distilled model are a 400. No prompt upsampling: send detailed
+prompts.
+
+### Image-to-image editing (mflux2, krea2, qwen-image-21, flux3-klein)
 
 ```bash
 curl -X POST http://localhost:6300/v1/images/edits \
@@ -158,7 +167,7 @@ curl -X POST http://localhost:6300/v1/images/generations \
   -d '{"model":"flux2-klein-fast","prompt":"a red cat","n":4}'
 ```
 
-Images are generated one after another with seeds seed, seed+1, ... With `?sse=true`, progress events count steps across all N images; the done event contains all N images. mflux2 batches **cannot be aborted mid-generation**; krea2/moss-image/qwen-image-21 stop on client disconnect.
+Images are generated one after another with seeds seed, seed+1, ... With `?sse=true`, progress events count steps across all N images; the done event contains all N images. mflux2 batches **cannot be aborted mid-generation**; krea2/moss-image/qwen-image-21/flux3-klein stop on client disconnect.
 
 ## Video generation (asynchronous jobs)
 

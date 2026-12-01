@@ -29,11 +29,13 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "mlx_server"))
 
 import _mflux_image_app as core  # noqa: E402
+import flux3_wrapper  # noqa: E402
 import krea2_wrapper  # noqa: E402
 import moss_image_wrapper  # noqa: E402
 import qwen21_wrapper  # noqa: E402
 
-SPECS = {s.label: s for s in (krea2_wrapper.SPEC, moss_image_wrapper.SPEC, qwen21_wrapper.SPEC)}
+SPECS = {s.label: s for s in (
+    flux3_wrapper.SPEC, krea2_wrapper.SPEC, moss_image_wrapper.SPEC, qwen21_wrapper.SPEC)}
 
 
 # ── fakes ────────────────────────────────────────────────────────────────────
@@ -61,6 +63,7 @@ class FakeModel:
         self.calls.append({"seed": seed, "prompt": prompt, **kw})
         if kw.get("image_path"):
             self.image_existed.append(Path(kw["image_path"]).exists())
+        self.image_existed.extend(Path(p).exists() for p in kw.get("image_paths", ()))
         if self.error:
             raise self.error
         steps = kw.get("num_inference_steps", self.default_steps)
@@ -423,3 +426,106 @@ def test_mflux2_negative_prompt_patch_matches_the_0_24_signature(mflux2, monkeyp
     # Afterwards the original method is back: mflux's own " " passes through untouched.
     model._encode_prompt_pair(prompt="q", negative_prompt=" ", guidance=4.0)
     assert model.encoded[-1]["negative_prompt"] == " "
+
+
+# ── FLUX 3 klein: several references, no negative prompt or strength ─────────
+
+@pytest.mark.parametrize("path", ["/v1/images/edits", "/v1/images/generations"])
+def test_flux3_edit_passes_all_references_and_leaves_the_size_to_mflux(path):
+    model = FakeModel()
+    body = {"prompt": "p", "images": [_png_b64(96, 48), _png_b64(32, 32)],
+            "width": 1024, "height": 1024}  # router defaults
+    r = _client("flux3-klein", model).post(path, json=body)
+    assert r.status_code == 200
+    call = model.calls[0]
+    assert set(call) == {"seed", "prompt", "image_paths"}
+    assert [Path(p).suffix for p in call["image_paths"]] == [".png", ".png"]
+    assert model.image_existed == [True, True]
+    assert not any(Path(p).exists() for p in call["image_paths"])
+
+
+def test_flux3_txt2img_keeps_the_requested_size():
+    model = FakeModel()
+    _client("flux3-klein", model).post("/v1/images/generations",
+                                       json={"prompt": "p", "seed": 1, "width": 64, "height": 48})
+    assert model.calls == [{"seed": 1, "prompt": "p", "width": 64, "height": 48}]
+
+
+@pytest.mark.parametrize("extra,word", [
+    ({"negative_prompt": "blur"}, "negative_prompt"),
+    ({"images": ["x"], "image_strength": 0.5}, "image_strength"),
+    ({"images": ["x"] * 11}, "10"),
+])
+def test_flux3_rejects_what_the_model_cannot_do(extra, word):
+    model = FakeModel()
+    r = _client("flux3-klein", model).post("/v1/images/generations", json={"prompt": "p", **extra})
+    assert r.status_code == 400
+    assert word in r.json()["error"]["message"]
+    assert model.calls == []
+
+
+@pytest.mark.parametrize("bad", ["not base64!", base64.b64encode(b"no image").decode()])
+def test_flux3_bad_second_reference_removes_the_first_temp_file(bad, tmp_path, monkeypatch):
+    monkeypatch.setattr(core.tempfile, "tempdir", str(tmp_path))
+    r = _client("flux3-klein", FakeModel()).post(
+        "/v1/images/edits", json={"prompt": "p", "images": [_png_b64(32, 32), bad]})
+    assert r.status_code == 400
+    assert "images[1]" in r.json()["error"]["message"]
+    assert list(tmp_path.iterdir()) == []
+
+
+# ── FLUX 3 klein: the unified model class (mflux stubbed) ────────────────────
+
+@pytest.fixture
+def flux3_model_cls(monkeypatch):
+    class Core:
+        def __init__(self, supports_guidance):
+            self.model_config = SimpleNamespace(supports_guidance=supports_guidance)
+            self.prompt_cache = {}
+
+    class Txt(Core):
+        def generate_image(self, **kw):
+            return ("txt2img", kw)
+
+    class Edit(Core):
+        def generate_image(self, **kw):
+            return ("edit", kw)
+
+    for name, attr, cls in (("txt2img.flux3_klein", "Flux3Klein", Txt),
+                            ("edit.flux3_klein_edit", "Flux3KleinEdit", Edit)):
+        full = f"mflux.models.flux3.variants.{name}"
+        parts = full.split(".")
+        for i in range(1, len(parts)):
+            parent = ".".join(parts[:i])
+            monkeypatch.setitem(sys.modules, parent, types.ModuleType(parent))
+        mod = types.ModuleType(full)
+        setattr(mod, attr, cls)
+        monkeypatch.setitem(sys.modules, full, mod)
+    monkeypatch.delitem(sys.modules, "_mflux_flux3_model", raising=False)
+    module, cls_name = flux3_wrapper.SPEC.model_class.split(":")
+    yield getattr(__import__(module), cls_name)
+    sys.modules.pop("_mflux_flux3_model", None)
+
+
+def test_flux3_model_picks_the_variant_by_references(flux3_model_cls):
+    model = flux3_model_cls(supports_guidance=False)
+    kind, kw = model.generate_image(seed=1, prompt="p")
+    assert kind == "txt2img" and (kw["width"], kw["height"]) == (1024, 1024)
+    kind, kw = model.generate_image(seed=1, prompt="p", image_paths=["a.png"])
+    assert kind == "edit" and kw["image_paths"] == ["a.png"]
+    assert (kw["width"], kw["height"]) == (None, None)
+
+
+def test_flux3_distilled_rejects_guidance_and_base_takes_it(flux3_model_cls):
+    with pytest.raises(ValueError, match="guidance"):
+        flux3_model_cls(supports_guidance=False).generate_image(seed=1, prompt="p", guidance=3.5)
+    _, kw = flux3_model_cls(supports_guidance=True).generate_image(seed=1, prompt="p", guidance=3.5)
+    assert kw["guidance"] == 3.5
+
+
+def test_flux3_prompt_cache_stays_bounded(flux3_model_cls):
+    model = flux3_model_cls(supports_guidance=False)
+    for i in range(100):
+        model.generate_image(seed=1, prompt=str(i))
+        model.prompt_cache[str(i)] = object()  # what mflux's _encode_prompt does
+    assert len(model.prompt_cache) <= 17

@@ -444,6 +444,28 @@ models:
       height: 1024
 
 
+  # ── Image — FLUX 3 Image Klein (5.6B, distilled) ─────────────────────────
+  # Text-to-image and editing with up to 10 reference images (`images`).
+  # Not yet live-tested, memory_gb is an estimate for 8-bit (set it from the
+  # measured peak). Gated: accept the FLUX Kommunity License on huggingface.co
+  # (commercial use only below US$5M annual revenue), `hf auth login`, then
+  # pre-download (~20 GB, a first-start download runs into the 120 s port timeout):
+  #   hf download black-forest-labs/flux-3-image-klein \
+  #     --include "vae/*" --include "transformer/*" --include "text_encoder/*"
+  # steps is unset on purpose (mflux default 16). Keep guidance_scale out of the
+  # defaults: the distilled model rejects it. No negative_prompt, no image_strength.
+  # BFL's prompt upsampler is not included, so write detailed prompts.
+  # Undistilled variant: source flux3-image-klein-base (50 steps, guidance 3.5).
+  - name: flux3-klein
+    source: flux3-image-klein
+    backend: flux3-klein
+    memory_gb: 18
+    lazy: true
+    extra_args: ["--quantize", "8"]
+    defaults:
+      width: 1024
+      height: 1024
+
   # ── Image — Ideogram 4 ────────────────────────────────────────────────────
   # Ideogram-ai's state-of-the-art model (~14 GB fp8 weights).
   # mflux downloads from ideogram-ai/ideogram-4-fp8 on first start.
@@ -751,10 +773,10 @@ models:
   # line tools). Downloads ~144 GB for prompt and start/end frame jobs, about
   # 66 GB more for the first job with references. 24 fps, 0.9 to 15 s.
   # >>> h3
-  # - name: minimax-h3
-  #   source: MiniMaxAI/MiniMax-H3
-  #   backend: h3
-  #   memory_gb: 70
-  #   video:
-  #     family: h3
-  # <<< h3
+  - name: minimax-h3
+    source: MiniMaxAI/MiniMax-H3
+    backend: h3
+    memory_gb: 70
+    video:
+      family: h3
+  <<< h3

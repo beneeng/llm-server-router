@@ -23,7 +23,7 @@ def test_registry_keys():
     assert set(BACKENDS) == {
         "mlx-lm", "mlx-vlm", "mlx-vlm-dsv4", "mlx-vlm-zoo", "mlx-vlm-embedding",
         "mtplx", "omlx", "mlx-audio", "mflux", "mflux2", "mflux-ideogram",
-        "krea2", "moss-image", "qwen-image-21",
+        "krea2", "moss-image", "qwen-image-21", "flux3-klein",
         "mlxgen", "ltx", "bernini", "h3",
     }
 
@@ -107,6 +107,7 @@ _IMAGE_BACKENDS = {
     "krea2": "krea2_wrapper.py",
     "moss-image": "moss_image_wrapper.py",
     "qwen-image-21": "qwen21_wrapper.py",
+    "flux3-klein": "flux3_wrapper.py",
 }
 
 
@@ -124,6 +125,7 @@ def test_image_backends_share_the_pinned_image_env(name, wrapper):
 @pytest.mark.parametrize("name,source", [
     ("krea2", "krea-2"), ("moss-image", "moss-image"),
     ("qwen-image-21", "qwen-image-2.1"), ("qwen-image-21", "qwen-image-2.1-turbo"),
+    ("flux3-klein", "flux3-image-klein"),
 ])
 def test_new_image_backend_argv(name, source):
     m = ModelConfig(name="m", source=source, backend=name,
@@ -631,3 +633,14 @@ def test_example_mflux_024_entries_are_valid_once_uncommented():
         assert m.modality == "image" and m.lazy and m.memory_gb > 0
         # steps/guidance stay with mflux's per-model defaults (Qwen Turbo rejects others).
         assert m.defaults.steps is None and m.defaults.guidance_scale is None
+
+
+def test_example_flux3_klein_entry_leaves_sampling_to_mflux():
+    import yaml
+
+    text = (Path(__file__).parent.parent / "config" / "models.example.yaml").read_text()
+    entry = next(m for m in yaml.safe_load(text)["models"] if m["name"] == "flux3-klein")
+    m = ModelConfig(**entry)
+    assert (m.backend, m.source, m.lazy) == ("flux3-klein", "flux3-image-klein", True)
+    # The router merges defaults into every body; the distilled checkpoint rejects guidance.
+    assert m.defaults.steps is None and m.defaults.guidance_scale is None

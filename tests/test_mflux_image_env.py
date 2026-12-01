@@ -29,7 +29,7 @@ _PROBE = r"""
 import importlib, importlib.metadata, inspect, json, sys
 sys.path.insert(0, sys.argv[1])
 import _mflux_image_app as core
-import krea2_wrapper, moss_image_wrapper, qwen21_wrapper
+import flux3_wrapper, krea2_wrapper, moss_image_wrapper, qwen21_wrapper
 
 def cls(path):
     module, name = path.split(":")
@@ -39,25 +39,34 @@ def params(fn):
     return sorted(inspect.signature(fn).parameters)
 
 report = {"version": importlib.metadata.version("mflux"), "families": {}, "aliases": {}}
-for w in (krea2_wrapper, moss_image_wrapper, qwen21_wrapper):
+for w in (flux3_wrapper, krea2_wrapper, moss_image_wrapper, qwen21_wrapper):
     spec = w.SPEC
     args = core.build_parser(spec).parse_args(["--model", "x", "--port", "1"])
     c = cls(spec.model_class)
     report["families"][spec.label] = {
         "init": params(c.__init__), "generate": params(c.generate_image),
         "extra_fields": sorted(spec.extra_fields), "supports_edit": spec.supports_edit,
+        "multi_reference": spec.max_reference_images is not None,
+        "max_references": spec.max_reference_images,
+        "negative_prompt": spec.supports_negative_prompt,
         "flag_kwargs": sorted({**spec.init_kwargs(args), **{k: 1 for k in ("bake_lora", "small_text_encoder")
                                                           if hasattr(args, k)}}),
     }
 
 from mflux.models.common.config.model_config import ModelConfig
-for alias in ("krea-2", "krea-2-raw", "moss-image", "qwen-image-2.1", "qwen-image-2.1-turbo"):
+for alias in ("flux3-image-klein", "flux3-image-klein-base", "krea-2", "krea-2-raw", "moss-image", "qwen-image-2.1", "qwen-image-2.1-turbo"):
     report["aliases"][alias] = ModelConfig.from_name(alias).model_name
 
 klein = cls("mflux.models.flux2.variants.txt2img.flux2_klein:Flux2Klein")
 edit = cls("mflux.models.flux2.variants.edit.flux2_klein_edit:Flux2KleinEdit")
 ideo = cls("mflux.models.ideogram4.variants.txt2img.ideogram4:Ideogram4")
 import mflux.models.common.config.config as cfg
+from mflux.models.flux3.latent_creator.flux3_reference_images import MAX_REFERENCES
+report["flux3"] = {
+    "max_references": MAX_REFERENCES,
+    "txt_generate": params(cls("mflux.models.flux3.variants.txt2img.flux3_klein:Flux3Klein").generate_image),
+    "edit_generate": params(cls("mflux.models.flux3.variants.edit.flux3_klein_edit:Flux3KleinEdit").generate_image),
+}
 report["mflux2"] = {
     "klein_generate": params(klein.generate_image),
     "encode_pair": params(klein._encode_prompt_pair),
@@ -93,20 +102,31 @@ def report() -> dict:
 
 def test_installed_mflux_is_the_pin(report):
     assert f"mflux=={report['version']}" == MFLUX_PIN
-    for name in ("mflux", "mflux2", "mflux-ideogram", "krea2", "moss-image", "qwen-image-21"):
+    for name in ("mflux", "mflux2", "mflux-ideogram", "krea2", "moss-image", "qwen-image-21", "flux3-klein"):
         assert MFLUX_PIN in BACKENDS[name].packages
 
 
-@pytest.mark.parametrize("label", ["krea2", "moss-image", "qwen-image-21"])
+@pytest.mark.parametrize("label", ["flux3-klein", "krea2", "moss-image", "qwen-image-21"])
 def test_family_accepts_every_kwarg_the_wrapper_sends(report, label):
     fam = report["families"][label]
-    sent = {"seed", "prompt", "num_inference_steps", "guidance", "negative_prompt", "width", "height",
-            *fam["extra_fields"]}
-    if fam["supports_edit"]:
+    sent = {"seed", "prompt", "num_inference_steps", "guidance", "width", "height", *fam["extra_fields"]}
+    if fam["negative_prompt"]:
+        sent.add("negative_prompt")
+    if fam["multi_reference"]:
+        sent.add("image_paths")
+    elif fam["supports_edit"]:
         sent |= {"image_path", "image_strength"}
     assert sent <= set(fam["generate"])
     init = {"model_config", "quantize", "model_path", "lora_paths", "lora_scales", *fam["flag_kwargs"]}
     assert init <= set(fam["init"])
+
+
+def test_flux3_variants_match_the_unified_model(report):
+    f = report["flux3"]
+    assert f["max_references"] == report["families"]["flux3-klein"]["max_references"]
+    shared = {"self", "seed", "prompt", "num_inference_steps", "width", "height", "guidance"}
+    assert set(f["txt_generate"]) == shared
+    assert set(f["edit_generate"]) == shared | {"image_paths"}
 
 
 def test_progress_callback_works_with_mflux_dispatch(report):
@@ -123,6 +143,8 @@ def test_moss_has_no_edit_input(report):
 
 def test_aliases_resolve(report):
     assert report["aliases"] == {
+        "flux3-image-klein": "black-forest-labs/flux-3-image-klein",
+        "flux3-image-klein-base": "black-forest-labs/flux-3-image-klein-base",
         "krea-2": "krea/Krea-2-Turbo",
         "krea-2-raw": "krea/Krea-2-Raw",
         "moss-image": "OpenMOSS-Team/MOSS-Image-SFT",

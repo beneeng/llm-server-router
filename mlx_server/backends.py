@@ -461,7 +461,20 @@ class Qwen21Backend(Backend):
     modalities = frozenset({"image"})
 
 
+class Flux3KleinBackend(Backend):
+    """FLUX 3 Image Klein (distilled or Base) via mflux (shared image venv).
+
+    Text-to-image plus editing with up to 10 reference images; both HF repos are gated.
+    """
+
+    name = "flux3-klein"
+    env = "image"
+    packages = _MFLUX_PACKAGES
+    wrapper = "flux3_wrapper.py"
+    modalities = frozenset({"image"})
+
+
 BACKENDS: dict[str, Backend] = {
     b.name: b
-    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), MlxGen(), Ltx(), Bernini(), H3())
+    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), Flux3KleinBackend(), MlxGen(), Ltx(), Bernini(), H3())
 }

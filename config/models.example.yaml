@@ -529,10 +529,11 @@ models:
       height: 1024
 
   # ── Image — Krea 2, MOSS-Image, Qwen-Image 2.1 (mflux 0.24 families) ──────
-  # Not yet live-tested: weights not downloaded, memory_gb is an estimate for
-  # 8-bit (set it from the measured peak). Pre-download with `hf download <repo>`,
-  # a first-start download runs into the 120 s port timeout. Sizes (bf16 repo):
-  # Krea-2-Turbo ~62 GB (gated: accept the terms on huggingface.co first),
+  # Not yet live-tested: memory_gb is an estimate for 8-bit (set it from the
+  # measured peak). Pre-download the weights, a first-start download runs into
+  # the 120 s port timeout (only the files mflux 0.24 loads, not the whole repo):
+  # Krea-2-Turbo ~36 GB (gated: accept the terms on huggingface.co first;
+  # turbo.safetensors, vae, text_encoder, tokenizer), Kroma ~26 GB (one file),
   # MOSS-Image-SFT ~27 GB, Qwen-Image-2.1 ~33 GB, Qwen-Image-2.1-Turbo ~32 GB.
   # steps/guidance are left unset on purpose: then mflux's per-model defaults
   # apply (Krea 8/1.0, MOSS 50/3.0, Qwen 2.1 40, Qwen 2.1 Turbo 8 and it rejects
@@ -540,45 +541,69 @@ models:
   # Common extra_args: --quantize, --model-path, --lora-paths, --lora-scales;
   # moss-image adds --bake-lora, qwen-image-21 adds --small-text-encoder.
   #
-  # - name: krea2                          # generator; txt2img + edits
-  #   source: krea-2                       # krea/Krea-2-Turbo (krea-2-raw = undistilled)
-  #   backend: krea2
-  #   memory_gb: 40
-  #   lazy: true
-  #   extra_args: ["--quantize", "8"]
-  #   defaults:
-  #     width: 1024
-  #     height: 1024
-  #
-  # - name: moss-image                     # generator; text-to-image only
-  #   source: moss-image                   # OpenMOSS-Team/MOSS-Image-SFT
-  #   backend: moss-image
-  #   memory_gb: 22
-  #   lazy: true
-  #   extra_args: ["--quantize", "8"]
-  #   defaults:
-  #     width: 1024
-  #     height: 1024
-  #
-  # - name: qwen-image-2.1                 # editing stage (edits render at the input size)
-  #   source: qwen-image-2.1               # Qwen/Qwen-Image-2.1
-  #   backend: qwen-image-21
-  #   memory_gb: 26
-  #   lazy: true
-  #   extra_args: ["--quantize", "8"]
-  #   defaults:
-  #     width: 1024
-  #     height: 1024
-  #
-  # - name: qwen-image-2.1-turbo
-  #   source: qwen-image-2.1-turbo         # Qwen/Qwen-Image-2.1-Turbo
-  #   backend: qwen-image-21
-  #   memory_gb: 26
-  #   lazy: true
-  #   extra_args: ["--quantize", "8"]
-  #   defaults:
-  #     width: 1024
-  #     height: 1024
+  - name: krea2-turbo                    # generator; txt2img + edits
+    source: krea/Krea-2-Turbo            # krea-2-raw = undistilled
+    backend: krea2
+    memory_gb: 40
+    lazy: true
+    extra_args: ["--quantize", "8"]
+    defaults:
+      width: 1024
+      height: 1024
+
+  # Kroma is a Krea 2 fine-tune, not a LoRA: mflux loads it as a checkpoint through
+  # --model-path while --model stays the krea-2 alias (that is where the architecture
+  # comes from; `lodestones/Kroma` itself does not resolve). The path must be a
+  # DIRECTORY in the Krea layout: vae/, text_encoder/, tokenizer/ and the transformer
+  # at the root as turbo.safetensors (a single .safetensors is rejected). Build it
+  # with symlinks (no second copy of 26 GB) from the two HF snapshots:
+  #   turbo.safetensors -> lodestones/Kroma kroma-v0.3.1-turbo-opd.safetensors
+  #   vae, text_encoder, tokenizer -> the same folders of krea/Krea-2-Turbo
+  # Pre-download only kroma-v0.3.1-turbo-opd.safetensors from lodestones/Kroma
+  # (the repo also holds a 51 GB base and two LoRAs).
+  - name: kroma
+    source: krea2
+    backend: krea2
+    memory_gb: 40
+    lazy: true
+    extra_args:
+      - "--quantize"
+      - "8"
+      - "--model-path"
+      - "~/.local/share/mlx/models/kroma"
+    defaults:
+      width: 1024
+      height: 1024
+
+  - name: moss-image                     # generator; text-to-image only
+    source: moss-image                   # OpenMOSS-Team/MOSS-Image-SFT
+    backend: moss-image
+    memory_gb: 22
+    lazy: true
+    extra_args: ["--quantize", "8"]
+    defaults:
+      width: 1024
+      height: 1024
+
+  - name: qwen-image-2.1                 # editing stage (edits render at the input size)
+    source: qwen-image-2.1               # Qwen/Qwen-Image-2.1
+    backend: qwen-image-21
+    memory_gb: 26
+    lazy: true
+    extra_args: ["--quantize", "8"]
+    defaults:
+      width: 1024
+      height: 1024
+
+  - name: qwen-image-2.1-turbo
+    source: qwen-image-2.1-turbo         # Qwen/Qwen-Image-2.1-Turbo
+    backend: qwen-image-21
+    memory_gb: 26
+    lazy: true
+    extra_args: ["--quantize", "8"]
+    defaults:
+      width: 1024
+      height: 1024
 
   # ── Opt-in: unsloth-zoo decode fusions for Qwen3.8-Flash-Next ────────────────
   # backend: mlx-vlm-zoo = mlx-vlm 0.7.12 + unsloth-zoo (PR #1871) in its own

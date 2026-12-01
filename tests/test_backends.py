@@ -613,20 +613,16 @@ def test_mtplx_memory_gb_covers_an_explicit_engine_budget():
     assert "inkling-2-mini-mtplx" in capped
 
 
-def test_example_mflux_024_entries_are_valid_once_uncommented():
-    # They ship commented out (weights not downloaded yet); enabling one must
-    # still give a loadable model, not a config that kills `mlx start`.
-    import re
-
+def test_example_mflux_024_entries_are_valid():
+    # Active entries of the example config (weights are downloaded); they must
+    # give loadable models, not a config that kills `mlx start`.
     import yaml
 
     text = (Path(__file__).parent.parent / "config" / "models.example.yaml").read_text()
-    block = text.split("# ── Image — Krea 2")[1].split("# ── Opt-in:")[0]
-    entries = [re.sub(r"^(\s*)# ?", r"\1", line) for line in block.splitlines()
-               if re.match(r"\s*#( -|   )", line)]
-    models = [ModelConfig(**e) for e in yaml.safe_load("\n".join(entries))]
+    wanted = {"krea2-turbo", "kroma", "moss-image", "qwen-image-2.1", "qwen-image-2.1-turbo"}
+    models = [ModelConfig(**e) for e in yaml.safe_load(text)["models"] if e["name"] in wanted]
     assert {(m.name, m.backend) for m in models} == {
-        ("krea2", "krea2"), ("moss-image", "moss-image"),
+        ("krea2-turbo", "krea2"), ("kroma", "krea2"), ("moss-image", "moss-image"),
         ("qwen-image-2.1", "qwen-image-21"), ("qwen-image-2.1-turbo", "qwen-image-21"),
     }
     for m in models:

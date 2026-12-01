@@ -388,9 +388,10 @@ wrapper imports `from mflux import Flux1`, which fails since 0.18 already; no co
 - `flux3-klein` uses the same core with `max_reference_images=10` and no negative prompt. mflux splits txt2img and edit
   into two classes over the same weights; `_mflux_flux3_model.py` combines them so one load serves both. The example
   entry is active but not live-tested (weights gated and not downloaded, `memory_gb` estimated).
-- krea2/moss-image/qwen-image-21 are not live-tested yet (weights not downloaded, entries commented out in
-  `models.example.yaml`, `memory_gb` estimated).
-  Krea-2 repos are gated. Pre-download with `hf download`: ~27-62 GB each, beyond the 120 s port timeout.
+- krea2 (krea2-turbo, kroma)/moss-image/qwen-image-21 are not live-tested yet (weights downloaded 2026-12-01 and
+  active in `models.example.yaml`, `memory_gb` estimated). Kroma needs the symlink tree described at its entry.
+  Krea-2 repos are gated. Pre-download only the files mflux loads (~26-36 GB each, see the example comment), a
+  first-start download is beyond the 120 s port timeout.
 
 **Slider and toggle LoRAs (`_mflux_sliders.py`; krea2, mflux2, mflux-ideogram)** - registry `sliders:` at the top of
 models.yaml, per-model `sliders: [ids]`, request field `sliders: {id: scale}`. A toggle is the same with a fixed strength:

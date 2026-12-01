@@ -11,10 +11,15 @@ When steps matches a known preset (12, 20, 48), the full preset schedule is used
 Any other step count passes num_inference_steps directly (flat guidance=7.0).
 Explicit preset= in the request always wins.
 
-SSE streaming via ?sse=true: emits only done/error events (no per-step progress —
-Ideogram4 has no CallbackRegistry). Useful for async response delivery without polling.
+SSE progress via ?sse=true (same event format as mflux2):
+  progress: {"type":"progress","step":N,"total":N,"percent":N,"eta_seconds":N}
+  done:     {"type":"done","created":N,"data":[{"b64_json":"...","revised_prompt":"..."}]}
+  error:    {"type":"error","message":"..."}
 
-Batch (n>1): sequential calls to generate_image (no tensor-batched batch API).
+Batch (n>1): sequential calls to generate_image (no tensor-batched batch API);
+progress counts denoising steps across all images.
+
+A client disconnect stops the generation at the next step.
 """
 from __future__ import annotations
 
@@ -22,7 +27,9 @@ import asyncio
 import base64
 import concurrent.futures
 import io
+import json
 import time
+import traceback
 from pathlib import Path
 from typing import Optional
 
@@ -30,8 +37,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-import json
-
+from _mflux_image_app import GenerationAborted, ProgressCallback
 from _wrapper_base import add_health, base_parser, serve
 
 
@@ -92,129 +98,101 @@ app = FastAPI()
 add_health(app, lambda: {"model": _model_source, "status": "ok"})
 
 
-async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResponse:
+def _generate_all(request: ImageGenRequest, cb: ProgressCallback) -> list | None:
+    """Runs on the MLX thread. None = aborted by a client disconnect."""
     width, height = _resolve_dims(request)
     preset, num_steps = _resolve_preset_and_steps(request)
-    guidance = request.guidance_scale
     base_seed = request.seed if request.seed is not None else int(time.time())
-
-    if request.negative_prompt:
-        print(
-            f"[ideogram4] negative_prompt ignored (not supported by Ideogram4 API): {request.negative_prompt!r:.60}",
-            flush=True,
-        )
-
     print(
         f"generate: prompt={request.prompt!r:.80}"
         f" n={request.n} preset={preset!r} steps={num_steps}"
-        f" guidance={guidance} size={width}x{height} seed={base_seed}",
+        f" guidance={request.guidance_scale} size={width}x{height} seed={base_seed}",
         flush=True,
     )
-
-    loop = asyncio.get_running_loop()
-    disconnected = False
-
-    def _generate_all():
-        results = []
-        for i in range(request.n):
-            seed = base_seed + i
-            img = _model.generate_image(
-                seed=seed,
+    _model.callbacks.register(cb)
+    try:
+        return [
+            _model.generate_image(
+                seed=base_seed + i,
                 prompt=request.prompt,
                 num_inference_steps=num_steps,
                 height=height,
                 width=width,
-                guidance=guidance,
+                guidance=request.guidance_scale,
                 preset=preset,
             )
-            results.append(img)
-        return results
-
-    async def _watch():
-        nonlocal disconnected
-        while True:
-            if await http_req.is_disconnected():
-                disconnected = True
-                print("[ideogram4] client disconnected (generation cannot be aborted)", flush=True)
-                return
-            await asyncio.sleep(0.3)
-
-    watcher = asyncio.create_task(_watch())
-    try:
-        results = await loop.run_in_executor(_mlx_executor, _generate_all)
+            for i in range(request.n)
+        ]
+    except GenerationAborted:
+        print("[ideogram4] generation aborted (client disconnected)", flush=True)
+        return None
     finally:
-        watcher.cancel()
+        _model.callbacks = type(_model.callbacks)()  # a fresh, empty CallbackRegistry
 
-    if disconnected:
-        return JSONResponse({"created": int(time.time()), "data": []})
 
-    images_data = []
+def _response(results: list, prompt: str) -> dict:
+    data = []
     for result in results:
         buf = io.BytesIO()
         result.image.save(buf, format="PNG")
-        b64_out = base64.b64encode(buf.getvalue()).decode()
-        images_data.append({"b64_json": b64_out, "revised_prompt": request.prompt})
-    return JSONResponse({"created": int(time.time()), "data": images_data})
+        data.append({"b64_json": base64.b64encode(buf.getvalue()).decode(), "revised_prompt": prompt})
+    return {"created": int(time.time()), "data": data}
+
+
+async def _watch(http_req: Request, cb: ProgressCallback, task: asyncio.Future) -> None:
+    while not task.done():
+        if await http_req.is_disconnected():
+            cb.abort_event.set()
+            return
+        await asyncio.sleep(0.3)
+
+
+async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResponse:
+    cb = ProgressCallback(request.n, None)
+    task = asyncio.get_running_loop().run_in_executor(_mlx_executor, _generate_all, request, cb)
+    watcher = asyncio.create_task(_watch(http_req, cb, task))
+    try:
+        results = await task
+    finally:
+        watcher.cancel()
+    if results is None:
+        return JSONResponse({"created": int(time.time()), "data": []})
+    return JSONResponse(_response(results, request.prompt))
 
 
 async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> StreamingResponse:
-    """SSE path — emits done/error only (no per-step progress; Ideogram4 has no callbacks)."""
-    width, height = _resolve_dims(request)
-    preset, num_steps = _resolve_preset_and_steps(request)
-    guidance = request.guidance_scale
-    base_seed = request.seed if request.seed is not None else int(time.time())
-
-    print(
-        f"generate(sse): prompt={request.prompt!r:.60}"
-        f" n={request.n} preset={preset!r} steps={num_steps}",
-        flush=True,
-    )
-
     loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+    cb = ProgressCallback(request.n, lambda ev: loop.call_soon_threadsafe(queue.put_nowait, ev))
 
-    def _generate_all():
-        results = []
-        for i in range(request.n):
-            seed = base_seed + i
-            img = _model.generate_image(
-                seed=seed,
-                prompt=request.prompt,
-                num_inference_steps=num_steps,
-                height=height,
-                width=width,
-                guidance=guidance,
-                preset=preset,
-            )
-            results.append(img)
-        return results
+    def _work():
+        try:
+            return _generate_all(request, cb)
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel, also on error
 
-    gen_task = loop.run_in_executor(_mlx_executor, _generate_all)
-
-    async def _watch():
-        while not gen_task.done():
-            if await http_req.is_disconnected():
-                print("[ideogram4] client disconnected during SSE (cannot abort)", flush=True)
-                return
-            await asyncio.sleep(0.3)
-
-    watcher = asyncio.create_task(_watch())
+    task = loop.run_in_executor(_mlx_executor, _work)
+    watcher = asyncio.create_task(_watch(http_req, cb, task))
 
     async def event_stream():
         try:
+            while (event := await queue.get()) is not None:
+                yield f"data: {json.dumps(event)}\n\n"
             try:
-                results = await gen_task
+                results = await task
             except Exception as exc:
-                yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
-                return
-
-            images_data = []
-            for result in results:
-                buf = io.BytesIO()
-                result.image.save(buf, format="PNG")
-                b64_out = base64.b64encode(buf.getvalue()).decode()
-                images_data.append({"b64_json": b64_out, "revised_prompt": request.prompt})
-            yield f"data: {json.dumps({'type': 'done', 'created': int(time.time()), 'data': images_data})}\n\n"
+                traceback.print_exc()
+                message = f"generation failed: {exc}"
+            else:
+                if results is not None:
+                    yield f"data: {json.dumps({'type': 'done', **_response(results, request.prompt)})}\n\n"
+                    return
+                message = "generation aborted"
+            yield f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"
         finally:
+            # On a disconnect Starlette drops this stream, often before the watcher
+            # has noticed. Harmless once the generation is finished.
+            cb.abort_event.set()
             watcher.cancel()
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
@@ -222,6 +200,11 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
 
 @app.post("/v1/images/generations")
 async def generate_images(request: ImageGenRequest, http_req: Request, sse: bool = False):
+    if request.negative_prompt:
+        print(
+            f"[ideogram4] negative_prompt ignored (not supported by Ideogram4 API): {request.negative_prompt!r:.60}",
+            flush=True,
+        )
     if sse:
         return await _run_generate_sse(request, http_req)
     return await _run_generate(request, http_req)

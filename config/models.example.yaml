@@ -477,6 +477,58 @@ models:
       width: 1024
       height: 1024
 
+  # ── Image — Krea 2, MOSS-Image, Qwen-Image 2.1 (mflux 0.24 families) ──────
+  # Not yet live-tested: weights not downloaded, memory_gb is an estimate for
+  # 8-bit (set it from the measured peak). Pre-download with `hf download <repo>`,
+  # a first-start download runs into the 120 s port timeout. Sizes (bf16 repo):
+  # Krea-2-Turbo ~62 GB (gated: accept the terms on huggingface.co first),
+  # MOSS-Image-SFT ~27 GB, Qwen-Image-2.1 ~33 GB, Qwen-Image-2.1-Turbo ~32 GB.
+  # steps/guidance are left unset on purpose: then mflux's per-model defaults
+  # apply (Krea 8/1.0, MOSS 50/3.0, Qwen 2.1 40, Qwen 2.1 Turbo 8 and it rejects
+  # any guidance other than 1 and any scheduler other than "linear").
+  # Common extra_args: --quantize, --model-path, --lora-paths, --lora-scales;
+  # moss-image adds --bake-lora, qwen-image-21 adds --small-text-encoder.
+  #
+  # - name: krea2                          # generator; txt2img + edits
+  #   source: krea-2                       # krea/Krea-2-Turbo (krea-2-raw = undistilled)
+  #   backend: krea2
+  #   memory_gb: 40
+  #   lazy: true
+  #   extra_args: ["--quantize", "8"]
+  #   defaults:
+  #     width: 1024
+  #     height: 1024
+  #
+  # - name: moss-image                     # generator; text-to-image only
+  #   source: moss-image                   # OpenMOSS-Team/MOSS-Image-SFT
+  #   backend: moss-image
+  #   memory_gb: 22
+  #   lazy: true
+  #   extra_args: ["--quantize", "8"]
+  #   defaults:
+  #     width: 1024
+  #     height: 1024
+  #
+  # - name: qwen-image-2.1                 # editing stage (edits render at the input size)
+  #   source: qwen-image-2.1               # Qwen/Qwen-Image-2.1
+  #   backend: qwen-image-21
+  #   memory_gb: 26
+  #   lazy: true
+  #   extra_args: ["--quantize", "8"]
+  #   defaults:
+  #     width: 1024
+  #     height: 1024
+  #
+  # - name: qwen-image-2.1-turbo
+  #   source: qwen-image-2.1-turbo         # Qwen/Qwen-Image-2.1-Turbo
+  #   backend: qwen-image-21
+  #   memory_gb: 26
+  #   lazy: true
+  #   extra_args: ["--quantize", "8"]
+  #   defaults:
+  #     width: 1024
+  #     height: 1024
+
   # ── Opt-in: unsloth-zoo decode fusions for Qwen3.8-Flash-Next ────────────────
   # backend: mlx-vlm-zoo = mlx-vlm 0.7.12 + unsloth-zoo (PR #1871) in its own
   # `zoo` env. In-process: ~+16 % decode, ~1.8x prefill at 8k+ context. Output

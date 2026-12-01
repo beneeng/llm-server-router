@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from mlx_server.backends import BACKENDS, Mflux, MlxAudio, MlxLm, MlxVlm
+from mlx_server.backends import BACKENDS, MFLUX_PIN, Mflux, MlxAudio, MlxLm, MlxVlm
 from mlx_server.config import ModelConfig
 
 
@@ -23,6 +23,7 @@ def test_registry_keys():
     assert set(BACKENDS) == {
         "mlx-lm", "mlx-vlm", "mlx-vlm-dsv4", "mlx-vlm-zoo", "mlx-vlm-embedding",
         "mtplx", "omlx", "mlx-audio", "mflux", "mflux2", "mflux-ideogram",
+        "krea2", "moss-image", "qwen-image-21",
         "mlxgen", "ltx", "bernini", "h3",
     }
 
@@ -35,7 +36,7 @@ def test_envs_and_packages():
     assert BACKENDS["mlx-vlm-zoo"].env == "zoo"
     # main backends declare no install packages; optional ones do.
     assert BACKENDS["mlx-lm"].packages == ()
-    assert "mflux" in BACKENDS["mflux"].packages
+    assert MFLUX_PIN in BACKENDS["mflux"].packages
     assert "mlx-audio" in BACKENDS["mlx-audio"].packages
 
 
@@ -95,6 +96,45 @@ def test_extra_args_appended_last():
     assert args[-2:] == ["--quantize", "8"]
     assert args[1].endswith("mflux_wrapper.py")
 
+
+
+# ── mflux image backends (shared `image` env) ────────────────────────────────
+
+_IMAGE_BACKENDS = {
+    "mflux": "mflux_wrapper.py",
+    "mflux2": "mflux2_wrapper.py",
+    "mflux-ideogram": "mflux_ideogram_wrapper.py",
+    "krea2": "krea2_wrapper.py",
+    "moss-image": "moss_image_wrapper.py",
+    "qwen-image-21": "qwen21_wrapper.py",
+}
+
+
+@pytest.mark.parametrize("name,wrapper", sorted(_IMAGE_BACKENDS.items()))
+def test_image_backends_share_the_pinned_image_env(name, wrapper):
+    b = BACKENDS[name]
+    assert b.env == "image"
+    assert b.modalities == frozenset({"image"})
+    assert MFLUX_PIN in b.packages and MFLUX_PIN.startswith("mflux==")
+    # One env, one package list: provisioning must not depend on which model starts first.
+    assert b.packages == BACKENDS["mflux2"].packages
+    assert (Path(__file__).parent.parent / "mlx_server" / wrapper).is_file()
+
+
+@pytest.mark.parametrize("name,source", [
+    ("krea2", "krea-2"), ("moss-image", "moss-image"),
+    ("qwen-image-21", "qwen-image-2.1"), ("qwen-image-21", "qwen-image-2.1-turbo"),
+])
+def test_new_image_backend_argv(name, source):
+    m = ModelConfig(name="m", source=source, backend=name,
+                    extra_args=["--quantize", "8", "--lora-paths", "~/l.safetensors"], port=6305)
+    args = _args_for(m)
+    assert args[0] == "PY"
+    assert args[1].endswith(_IMAGE_BACKENDS[name])
+    assert args[2:8] == ["--model", source, "--port", "6305", "--host", "127.0.0.1"]
+    assert args[-4:] == ["--quantize", "8", "--lora-paths", "~/l.safetensors"]
+    assert m.modality == "image"
+    assert m.accepts_image_input is False
 
 # ── request transforms ────────────────────────────────────────────────────────
 
@@ -569,3 +609,25 @@ def test_mtplx_memory_gb_covers_an_explicit_engine_budget():
             capped.append(model.name)
             assert model.memory_gb >= float(limit.rstrip("G")) + 2, model.name
     assert "inkling-2-mini-mtplx" in capped
+
+
+def test_example_mflux_024_entries_are_valid_once_uncommented():
+    # They ship commented out (weights not downloaded yet); enabling one must
+    # still give a loadable model, not a config that kills `mlx start`.
+    import re
+
+    import yaml
+
+    text = (Path(__file__).parent.parent / "config" / "models.example.yaml").read_text()
+    block = text.split("# ── Image — Krea 2")[1].split("# ── Opt-in:")[0]
+    entries = [re.sub(r"^(\s*)# ?", r"\1", line) for line in block.splitlines()
+               if re.match(r"\s*#( -|   )", line)]
+    models = [ModelConfig(**e) for e in yaml.safe_load("\n".join(entries))]
+    assert {(m.name, m.backend) for m in models} == {
+        ("krea2", "krea2"), ("moss-image", "moss-image"),
+        ("qwen-image-2.1", "qwen-image-21"), ("qwen-image-2.1-turbo", "qwen-image-21"),
+    }
+    for m in models:
+        assert m.modality == "image" and m.lazy and m.memory_gb > 0
+        # steps/guidance stay with mflux's per-model defaults (Qwen Turbo rejects others).
+        assert m.defaults.steps is None and m.defaults.guidance_scale is None

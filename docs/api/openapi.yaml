@@ -583,20 +583,36 @@ paths:
         provided, runs image-to-image (reference image + new prompt).
         SSE progress streaming via `?sse=true` (see SSE events below).
 
-        **SSE streaming (mflux2, `?sse=true`):**  Each line is
+        **krea2 (Krea 2), qwen-image-21 (Qwen-Image 2.1 base/Turbo),
+        moss-image (MOSS-Image):**  mflux 0.24 families.  Fields that are
+        not set (by the caller or the model's config defaults) fall back to
+        the mflux model class's own defaults.  With an `images` array,
+        krea2 and qwen-image-21 run image-to-image (no `edit_mode` needed);
+        the output then has the reference image's size (width/height/size
+        are ignored).  moss-image is text-to-image only: `images` is a 400.
+        Family-specific fields (`scheduler`, `step_cache_ratio`,
+        `teacache_ratio`, `uncond_skip_layers`, `pid_decode`,
+        `pid_degrade_sigma`) are a 400 on a family that does not take them;
+        mflux's own validation errors (e.g. Qwen-Image 2.1 Turbo's step
+        and guidance limits) are a 400 with mflux's message.
+
+        **SSE streaming (mflux2, krea2, moss-image, qwen-image-21,
+        `?sse=true`):**  Each line is
         `data: <json>\n\n`.  Event types:
 
         - `{"type":"progress","step":N,"total":N,"percent":N,"eta_seconds":N}`:
           Sent once per denoising step.
         - `{"type":"done","created":N,"data":[{"b64_json":"...","revised_prompt":"..."}]}`:
           Final event with generated image(s).  For n>1, data contains
-          all N images from the tensor-batched generation.
+          all N images.
         - `{"type":"error","message":"..."}`:
-          Error event (generation failed or aborted).
+          Error event (generation failed or aborted, or a validation
+          error raised by mflux).
 
-        **Batch mode (mflux2, n>1):**  Generates all images in a single
-        tensor-batched denoising loop.  Progress events reflect shared
-        steps.  Cannot be aborted mid-generation.
+        **Batch mode (n>1):**  Images are generated one after another
+        with seeds seed, seed+1, ...  Progress events count steps across
+        all N images.  mflux2 batches cannot be aborted mid-generation;
+        krea2/moss-image/qwen-image-21 batches stop on client disconnect.
 
         **Image-to-image (mflux2, `edit_mode=true`):**  The first image
         in `images` is used as reference; `image_strength` (0-1) controls
@@ -608,7 +624,7 @@ paths:
           required: false
           schema:
             type: boolean
-          description: Enable SSE progress streaming (mflux2 only)
+          description: Enable SSE progress streaming (mflux2, krea2, moss-image, qwen-image-21)
       requestBody:
         required: true
         content:
@@ -634,20 +650,21 @@ paths:
         "503":
           $ref: "#/components/responses/ApiError"
 
-  # ─────────────────────────── Image: Edits (mflux2) ────────────────────────
+  # ─────────────── Image: Edits (mflux2, krea2, qwen-image-21) ──────────────
 
   /v1/images/edits:
     post:
       operationId: createImageEdit
-      summary: Image-to-image edit (mflux2)
+      summary: Image-to-image edit (mflux2, krea2, qwen-image-21)
       description: >
-        Alias for `/v1/images/generations` with `edit_mode: true`.
-        Only available on the mflux2 backend (FLUX.2-klein).  Same
-        request/response format as `/v1/images/generations`, but
-        always runs in edit mode.
+        Same request/response format as `/v1/images/generations`, but
+        always runs in edit mode.  On mflux2 (FLUX.2-klein) it is an alias
+        for `/v1/images/generations` with `edit_mode: true`.
 
         Requires `images` array with at least one base64-encoded
-        reference image.
+        reference image.  krea2 and qwen-image-21 take exactly one;
+        `image_strength` (0-1) sets how much of it is kept, and the output
+        has its size.  moss-image does not support editing (400).
 
         SSE streaming supported via `?sse=true` (same event format).
       x-sse-supported: true
@@ -1425,8 +1442,9 @@ components:
         negative_prompt:
           type: string
           description: >
-            Negative prompt (mflux2 only — ignored by mflux-ideogram).
-            Only active when guidance_scale > 1.0.
+            Negative prompt (mflux2, krea2, moss-image, qwen-image-21;
+            ignored by mflux-ideogram).  On mflux2 only active when
+            guidance_scale > 1.0.
         n:
           type: integer
           default: 1
@@ -1444,19 +1462,25 @@ components:
           items:
             type: string
           description: >
-            Base64-encoded reference image(s) for img2img (mflux2 only).
-            First image used as reference.
+            Base64-encoded reference image(s) for img2img (mflux2, krea2,
+            qwen-image-21).  First image used as reference; krea2 and
+            qwen-image-21 accept exactly one and render at its size.
+            moss-image rejects this field (400).
         image_strength:
           type: number
           minimum: 0
           maximum: 1
           description: >
-            Denoising strength for img2img (mflux2 only).  Higher = more
+            Denoising strength for img2img (mflux2, krea2, qwen-image-21).
+            Requires `images`.  Higher = more
             faithful to original.  With 4-step default, only 3
             distinct levels; use 8-12 steps for finer control.
         edit_mode:
           type: boolean
-          description: Enable image-to-image editing mode (mflux2 only)
+          description: >
+            Enable image-to-image editing mode (mflux2).  Accepted and
+            ignored by krea2/qwen-image-21, where `images` alone selects
+            editing.
         steps:
           type: integer
           description: >
@@ -1482,6 +1506,37 @@ components:
             Ideogram 4 quality preset (mflux-ideogram only). Takes precedence
             over steps. Uses the preset's variable guidance schedule for best
             quality. V4_DEFAULT_20 is used when neither preset nor steps is set.
+        scheduler:
+          type: string
+          description: >
+            Sampler schedule (krea2, qwen-image-21).  Unset = the model's
+            default; mflux validates the value (400 if unknown).
+        step_cache_ratio:
+          type: number
+          description: >
+            Step caching ratio that skips some transformer passes for speed
+            (moss-image, qwen-image-21).  Unset = off.
+        teacache_ratio:
+          type: number
+          description: >
+            Deprecated alias of `step_cache_ratio` (qwen-image-21).  Passing
+            both with different values is a 400.
+        uncond_skip_layers:
+          type: array
+          items:
+            type: integer
+          description: >
+            Transformer layers skipped in the unconditional pass
+            (moss-image).  Unset = mflux default `[22]`.
+        pid_decode:
+          type: boolean
+          description: >
+            Decode with mflux's PID decoder instead of the VAE decoder
+            (krea2).  Default false.
+        pid_degrade_sigma:
+          type: number
+          description: >
+            Degradation sigma for `pid_decode` (krea2).  Default 0.0.
       required:
         - model
         - prompt

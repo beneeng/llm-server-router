@@ -14,8 +14,8 @@ SSE progress streaming via ?sse=true:
   done:     {"type":"done","created":N,"data":[{"b64_json":"...","revised_prompt":"..."}]}
   error:    {"type":"error","message":"..."}
 
-Batch SSE (n>1, ?sse=true): generates all N images in a single tensor-batched denoising
-loop. Progress events reflect shared denoising steps (same step count regardless of n).
+Batch (n>1): mflux 0.24 dropped Flux2Klein.generate_images, so the N images are generated
+one after another (seeds seed..seed+N-1). SSE progress counts steps across all N images.
 The done event contains all N images. Batch cannot be aborted mid-generation.
 
 All mflux2 model entries (flux2-klein-fast, flux2-klein-hifi, etc.)
@@ -59,7 +59,7 @@ class GenerationAborted(Exception):
 class _BatchProgressTqdm(_tqdm_base):
     """Replaces tqdm in mflux's Config module to relay batch denoising progress to SSE.
 
-    _tqdm_local.push_fn is set per-request on the MLX thread before generate_images().
+    _tqdm_local.push_fn is set per image on the MLX thread by _generate_sequential().
     When None (all non-batch paths), behavior is identical to upstream tqdm.
     """
     def update(self, n=1):
@@ -143,10 +143,10 @@ def _inject_negative_prompt(neg_prompt: str | None):
         return
     original = _model._encode_prompt_pair
 
-    def _patched(*, prompt, negative_prompt=None, guidance, batch_size=1):
+    def _patched(*, prompt, negative_prompt=None, guidance):
         effective = neg_prompt if (guidance is not None and guidance > 1.0) else None
         print(f"[mflux2] _encode_prompt_pair called: guidance={guidance} → neg_prompt={'ACTIVE' if effective else 'IGNORED (guidance≤1)'!r} neg_prompt_value={neg_prompt!r:.80}", flush=True)
-        return original(prompt=prompt, negative_prompt=neg_prompt, guidance=guidance, batch_size=batch_size)
+        return original(prompt=prompt, negative_prompt=neg_prompt, guidance=guidance)
 
     _model._encode_prompt_pair = _patched
     print(f"[mflux2] _inject_negative_prompt: patch applied neg_prompt={neg_prompt!r:.80}", flush=True)
@@ -206,6 +206,20 @@ def _cleanup(tmp_files: list[str]) -> None:
 def _reset_callbacks() -> None:
     from mflux.callbacks.callback_registry import CallbackRegistry
     _model.callbacks = CallbackRegistry()
+
+
+def _generate_sequential(seeds: list[int], push=None, **kwargs) -> list:
+    """Generate one image per seed (mflux 0.24 has no Flux2Klein.generate_images).
+
+    `push(step, total)` receives progress across all images: the per-image tqdm
+    hook (_BatchProgressTqdm) is offset by the images already finished.
+    """
+    results = []
+    for i, seed in enumerate(seeds):
+        if push is not None:
+            _tqdm_local.push_fn = lambda step, total, i=i: push(i * total + step, total * len(seeds))
+        results.append(_model.generate_image(seed=seed, **kwargs))
+    return results
 
 
 async def _run_edit_generate(request: ImageGenRequest, http_req: Request) -> JSONResponse:
@@ -308,8 +322,8 @@ async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResp
             try:
                 seeds = [base_seed + i for i in range(request.n)]
                 with _inject_negative_prompt(request.negative_prompt):
-                    return _model.generate_images(
-                        seeds=seeds,
+                    return _generate_sequential(
+                        seeds,
                         prompt=request.prompt,
                         num_inference_steps=steps,
                         height=height,
@@ -401,7 +415,7 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
     """SSE path for image generation and editing.
 
     n=1: uses ProgressCallback hooked into mflux's CallbackRegistry.
-    n>1 (batch, non-edit): calls generate_images() for true tensor-batching; progress is
+    n>1 (batch, non-edit): one generate_image() per seed (_generate_sequential); progress is
          intercepted via _BatchProgressTqdm which is patched into mflux's config module.
     """
     use_edit = bool(request.edit_mode and request.images)
@@ -435,12 +449,12 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
 
         def _generate_batch():
             t0_ref[0] = time.time()
-            _tqdm_local.push_fn = _push_batch_progress
             try:
                 _ensure_mode("txt2img")
                 with _inject_negative_prompt(request.negative_prompt):
-                    return _model.generate_images(
-                        seeds=seeds,
+                    return _generate_sequential(
+                        seeds,
+                        push=_push_batch_progress,
                         prompt=request.prompt,
                         num_inference_steps=steps,
                         height=height,
@@ -650,8 +664,8 @@ def main():
     _mlx_executor.submit(_init_model).result()
 
     # Patch mflux's config module so Config.time_steps returns _BatchProgressTqdm.
-    # This is the only hook available for generate_images() batch progress, since that
-    # path has no CallbackRegistry support. The subclass is a no-op when push_fn is None.
+    # Used for batch (n>1) progress across the sequential per-seed generations.
+    # The subclass is a no-op when push_fn is None.
     import mflux.models.common.config.config as _mflux_cfg_mod
     _mflux_cfg_mod.tqdm = _BatchProgressTqdm
 

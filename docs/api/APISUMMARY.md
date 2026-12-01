@@ -87,7 +87,7 @@ curl -X POST http://localhost:6300/v1/images/generations \
   | python3 -c "import sys,json,base64; open('out.png','wb').write(base64.b64decode(json.load(sys.stdin)['data'][0]['b64_json']))"
 ```
 
-### SSE streaming (mflux2 + mflux-ideogram — append `?sse=true`)
+### SSE streaming (mflux2, mflux-ideogram, krea2, moss-image, qwen-image-21 — append `?sse=true`)
 
 ```bash
 curl -X POST "http://localhost:6300/v1/images/generations?sse=true" \
@@ -99,11 +99,9 @@ SSE events (each line: `data: <json>\n\n`):
 
 | Event | Format | Backends |
 |-------|--------|---------|
-| progress | `{"type":"progress","step":N,"total":N,"percent":N,"eta_seconds":N}` | mflux2 only |
+| progress | `{"type":"progress","step":N,"total":N,"percent":N,"eta_seconds":N}` | all |
 | done | `{"type":"done","created":N,"data":[{"b64_json":"...","revised_prompt":"..."}]}` | all |
 | error | `{"type":"error","message":"..."}` | all |
-
-Note: mflux-ideogram emits only `done`/`error` (no per-step `progress` — Ideogram 4 has no step callbacks).
 
 ### Ideogram 4 (mflux-ideogram backend)
 
@@ -122,7 +120,25 @@ curl -X POST http://localhost:6300/v1/images/generations \
 
 No img2img or edit support. Batch (`n>1`) generates images sequentially.
 
-### Image-to-image editing (mflux2 only)
+### Krea 2, MOSS-Image, Qwen-Image 2.1 (backends `krea2`, `moss-image`, `qwen-image-21`)
+
+Config entries (`models.example.yaml`): `krea2`, `moss-image`, `qwen-image-2.1` (editing stage), `qwen-image-2.1-turbo`.
+Fields that are not set (by you or the model's config defaults) use the mflux model's own defaults.
+
+| Parameter | Backends | Notes |
+|-----------|----------|-------|
+| `negative_prompt` | all three | |
+| `scheduler` | krea2, qwen-image-21 | validated by mflux |
+| `step_cache_ratio` | moss-image, qwen-image-21 | skips transformer passes for speed |
+| `teacache_ratio` | qwen-image-21 | deprecated alias of `step_cache_ratio`; both with different values = 400 |
+| `uncond_skip_layers` | moss-image | list of ints, default `[22]` |
+| `pid_decode`, `pid_degrade_sigma` | krea2 | PID decoder instead of the VAE decoder |
+
+A field the backend does not take is a 400, not ignored. mflux's own checks (e.g. Qwen-Image 2.1 Turbo step/guidance
+limits) come back as 400 with mflux's message (as an `error` event under SSE). `moss-image` is text-to-image only:
+`images` or `/v1/images/edits` is a 400.
+
+### Image-to-image editing (mflux2, krea2, qwen-image-21)
 
 ```bash
 curl -X POST http://localhost:6300/v1/images/edits \
@@ -130,9 +146,11 @@ curl -X POST http://localhost:6300/v1/images/edits \
   -d '{"model":"flux2-klein-fast","prompt":"as an oil painting","images":["<base64>"],"image_strength":0.6}'
 ```
 
-`/v1/images/edits` is an alias for `/v1/images/generations` with `edit_mode=true`.
+On mflux2, `/v1/images/edits` is an alias for `/v1/images/generations` with `edit_mode=true`.
+On krea2/qwen-image-21, `images` alone selects editing (on either endpoint); exactly one image, and the output has its
+size (width/height/size are ignored).
 
-## Batch mode (mflux2: tensor-batched; mflux-ideogram: sequential)
+## Batch mode (all image backends: sequential)
 
 ```bash
 curl -X POST http://localhost:6300/v1/images/generations \
@@ -140,7 +158,7 @@ curl -X POST http://localhost:6300/v1/images/generations \
   -d '{"model":"flux2-klein-fast","prompt":"a red cat","n":4}'
 ```
 
-All images generated in a single tensor-batched denoising loop. With `?sse=true`, batch progress events reflect shared steps; the done event contains all N images. **Cannot be aborted mid-generation.**
+Images are generated one after another with seeds seed, seed+1, ... With `?sse=true`, progress events count steps across all N images; the done event contains all N images. mflux2 batches **cannot be aborted mid-generation**; krea2/moss-image/qwen-image-21 stop on client disconnect.
 
 ## Video generation (asynchronous jobs)
 

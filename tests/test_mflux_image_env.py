@@ -1,0 +1,142 @@
+"""The real image env, no weights: every mflux class and keyword the image wrappers
+use must exist in the installed mflux, and the installed version must be the pin.
+
+Catches upstream API drift on a pin bump (mflux 0.24 dropped
+Flux2Klein.generate_images and _encode_prompt_pair's batch_size). Opt-in,
+because it needs the installed env:
+
+    MLX_IMAGE_ENV=~/.local/share/mlx/venvs/image \
+        ~/.local/share/uv/tools/mlx-server/bin/python -m pytest tests/test_mflux_image_env.py -v
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from mlx_server.backends import BACKENDS, MFLUX_PIN
+
+_ENV = os.environ.get("MLX_IMAGE_ENV")
+pytestmark = pytest.mark.skipif(not _ENV, reason="set MLX_IMAGE_ENV to run")
+
+_WRAPPER_DIR = Path(__file__).resolve().parent.parent / "mlx_server"
+
+# Runs inside the image env. Prints one JSON report; the assertions live here.
+_PROBE = r"""
+import importlib, importlib.metadata, inspect, json, sys
+sys.path.insert(0, sys.argv[1])
+import _mflux_image_app as core
+import krea2_wrapper, moss_image_wrapper, qwen21_wrapper
+
+def cls(path):
+    module, name = path.split(":")
+    return getattr(importlib.import_module(module), name)
+
+def params(fn):
+    return sorted(inspect.signature(fn).parameters)
+
+report = {"version": importlib.metadata.version("mflux"), "families": {}, "aliases": {}}
+for w in (krea2_wrapper, moss_image_wrapper, qwen21_wrapper):
+    spec = w.SPEC
+    args = core.build_parser(spec).parse_args(["--model", "x", "--port", "1"])
+    c = cls(spec.model_class)
+    report["families"][spec.label] = {
+        "init": params(c.__init__), "generate": params(c.generate_image),
+        "extra_fields": sorted(spec.extra_fields), "supports_edit": spec.supports_edit,
+        "flag_kwargs": sorted({**spec.init_kwargs(args), **{k: 1 for k in ("bake_lora", "small_text_encoder")
+                                                          if hasattr(args, k)}}),
+    }
+
+from mflux.models.common.config.model_config import ModelConfig
+for alias in ("krea-2", "krea-2-raw", "moss-image", "qwen-image-2.1", "qwen-image-2.1-turbo"):
+    report["aliases"][alias] = ModelConfig.from_name(alias).model_name
+
+klein = cls("mflux.models.flux2.variants.txt2img.flux2_klein:Flux2Klein")
+edit = cls("mflux.models.flux2.variants.edit.flux2_klein_edit:Flux2KleinEdit")
+ideo = cls("mflux.models.ideogram4.variants.txt2img.ideogram4:Ideogram4")
+import mflux.models.common.config.config as cfg
+report["mflux2"] = {
+    "klein_generate": params(klein.generate_image),
+    "encode_pair": params(klein._encode_prompt_pair),
+    "edit_generate": params(edit.generate_image),
+    "ideogram_generate": params(ideo.generate_image),
+    "config_uses_tqdm": hasattr(cfg, "tqdm"),
+}
+
+from types import SimpleNamespace
+from mflux.callbacks.callback_registry import CallbackRegistry
+# mflux's real callback dispatch drives the wrappers' progress callback.
+pushed = []
+registry = CallbackRegistry()
+registry.register(core.ProgressCallback(1, pushed.append))
+config = SimpleNamespace(num_inference_steps=2, init_time_step=0)
+ctx = registry.start(seed=1, prompt="p", config=config)
+ctx.before_loop(None)
+for t in range(2):
+    ctx.in_loop(t, None, time_steps=range(2))
+report["progress"] = [[e["step"], e["total"]] for e in pushed]
+report["ideogram_reports_steps"] = "ctx.in_loop(" in inspect.getsource(ideo.generate_image)
+print(json.dumps(report))
+"""
+
+
+@pytest.fixture(scope="module")
+def report() -> dict:
+    python = Path(_ENV).expanduser() / "bin" / "python"
+    out = subprocess.run([str(python), "-I", "-c", _PROBE, str(_WRAPPER_DIR)],
+                         capture_output=True, text=True, check=True)
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_installed_mflux_is_the_pin(report):
+    assert f"mflux=={report['version']}" == MFLUX_PIN
+    for name in ("mflux", "mflux2", "mflux-ideogram", "krea2", "moss-image", "qwen-image-21"):
+        assert MFLUX_PIN in BACKENDS[name].packages
+
+
+@pytest.mark.parametrize("label", ["krea2", "moss-image", "qwen-image-21"])
+def test_family_accepts_every_kwarg_the_wrapper_sends(report, label):
+    fam = report["families"][label]
+    sent = {"seed", "prompt", "num_inference_steps", "guidance", "negative_prompt", "width", "height",
+            *fam["extra_fields"]}
+    if fam["supports_edit"]:
+        sent |= {"image_path", "image_strength"}
+    assert sent <= set(fam["generate"])
+    init = {"model_config", "quantize", "model_path", "lora_paths", "lora_scales", *fam["flag_kwargs"]}
+    assert init <= set(fam["init"])
+
+
+def test_progress_callback_works_with_mflux_dispatch(report):
+    assert report["progress"] == [[1, 2], [2, 2]]
+
+
+def test_ideogram_calls_the_step_callbacks(report):
+    assert report["ideogram_reports_steps"]
+
+
+def test_moss_has_no_edit_input(report):
+    assert "image_path" not in report["families"]["moss-image"]["generate"]
+
+
+def test_aliases_resolve(report):
+    assert report["aliases"] == {
+        "krea-2": "krea/Krea-2-Turbo",
+        "krea-2-raw": "krea/Krea-2-Raw",
+        "moss-image": "OpenMOSS-Team/MOSS-Image-SFT",
+        "qwen-image-2.1": "Qwen/Qwen-Image-2.1",
+        "qwen-image-2.1-turbo": "Qwen/Qwen-Image-2.1-Turbo",
+    }
+
+
+def test_mflux2_wrapper_surface(report):
+    m = report["mflux2"]
+    assert {"seed", "prompt", "num_inference_steps", "height", "width", "guidance",
+            "image_path", "image_strength"} <= set(m["klein_generate"])
+    # The negative-prompt patch replaces this method with exactly these keywords.
+    assert set(m["encode_pair"]) == {"self", "prompt", "negative_prompt", "guidance"}
+    assert "image_paths" in m["edit_generate"]
+    assert "preset" in m["ideogram_generate"]
+    assert m["config_uses_tqdm"]  # _BatchProgressTqdm hooks in there

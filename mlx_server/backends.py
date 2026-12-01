@@ -371,12 +371,19 @@ class MlxAudio(Backend):
     modalities = frozenset({"audio"})
 
 
+# One pin for every backend in the shared `image` env: the wrappers target this
+# mflux release's model classes, and auto-provisioning only creates a missing env,
+# so a bump needs `pip install` in the env plus tests/test_mflux_image_env.py.
+MFLUX_PIN = "mflux==0.24.0"
+_MFLUX_PACKAGES = (MFLUX_PIN, "fastapi", "uvicorn[standard]", "pydantic")
+
+
 class Mflux(Backend):
     """Image generation via mflux (isolated venv)."""
 
     name = "mflux"
     env = "image"
-    packages = ("mflux", "fastapi", "uvicorn[standard]", "pydantic")
+    packages = _MFLUX_PACKAGES
     wrapper = "mflux_wrapper.py"
     modalities = frozenset({"image"})
 
@@ -394,7 +401,7 @@ class Mflux2(Backend):
 
     name = "mflux2"
     env = "image"
-    packages = ("mflux", "fastapi", "uvicorn[standard]", "pydantic")
+    packages = _MFLUX_PACKAGES
     wrapper = "mflux2_wrapper.py"
     modalities = frozenset({"image"})
 
@@ -412,12 +419,49 @@ class MfluxIdeogram(Backend):
 
     name = "mflux-ideogram"
     env = "image"
-    packages = ("mflux", "fastapi", "uvicorn[standard]", "pydantic")
+    packages = _MFLUX_PACKAGES
     wrapper = "mflux_ideogram_wrapper.py"
+    modalities = frozenset({"image"})
+
+
+class Krea2Backend(Backend):
+    """Krea 2 image generation via mflux (shared image venv).
+
+    Text-to-image plus img2img edits (`image_path` + `image_strength`).
+    Model alias e.g. `krea-2` (Turbo) or `krea-2-raw`; both HF repos are gated.
+    """
+
+    name = "krea2"
+    env = "image"
+    packages = _MFLUX_PACKAGES
+    wrapper = "krea2_wrapper.py"
+    modalities = frozenset({"image"})
+
+
+class MossImageBackend(Backend):
+    """MOSS-Image generation via mflux (shared image venv). Text-to-image only."""
+
+    name = "moss-image"
+    env = "image"
+    packages = _MFLUX_PACKAGES
+    wrapper = "moss_image_wrapper.py"
+    modalities = frozenset({"image"})
+
+
+class Qwen21Backend(Backend):
+    """Qwen-Image 2.1 (base or Turbo) via mflux (shared image venv).
+
+    Text-to-image plus img2img edits; meant as the editing stage.
+    """
+
+    name = "qwen-image-21"
+    env = "image"
+    packages = _MFLUX_PACKAGES
+    wrapper = "qwen21_wrapper.py"
     modalities = frozenset({"image"})
 
 
 BACKENDS: dict[str, Backend] = {
     b.name: b
-    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), MlxGen(), Ltx(), Bernini(), H3())
+    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), MlxGen(), Ltx(), Bernini(), H3())
 }

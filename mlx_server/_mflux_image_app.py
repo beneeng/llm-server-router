@@ -1,0 +1,385 @@
+"""Shared server for single-class mflux image families (Krea 2, MOSS-Image, Qwen-Image 2.1).
+
+Each family wrapper (`krea2_wrapper.py`, ...) only declares a `FamilySpec` and
+calls `main(spec)`. This module runs in the isolated `image` venv; mflux itself is
+imported lazily (inside `load_model`), so tests can drive `create_app` with a
+fake model and no mflux installed.
+
+Endpoints:
+  POST /v1/images/generations  txt2img; with `images` an img2img edit (if supported)
+  POST /v1/images/edits        img2img edit, `images` required (if supported)
+  GET  /                       health
+
+Request handling rules:
+  - Only fields the caller (or the router's config defaults) actually set are
+    passed to mflux; everything else uses the model class's own defaults.
+  - An edit renders at the reference image's size (the router merges generation
+    defaults such as 1024x1024 into every body, so width/height cannot tell a
+    caller's wish from a config default). mflux snaps sizes to its own grid.
+  - Fields the family does not accept, and editing on a txt2img-only family,
+    are rejected with 400, never silently dropped. A ValueError raised by mflux
+    (e.g. Qwen's step/guidance check) is a 400 with mflux's message.
+
+SSE progress via ?sse=true (same event format as mflux2):
+  progress: {"type":"progress","step":N,"total":N,"percent":N,"eta_seconds":N}
+  done:     {"type":"done","created":N,"data":[{"b64_json":"...","revised_prompt":"..."}]}
+  error:    {"type":"error","message":"..."}
+With n>1 the images are generated one after another (seeds seed, seed+1, ...);
+progress counts denoising steps across all of them.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import concurrent.futures
+import importlib
+import io
+import json
+import tempfile
+import threading
+import time
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
+
+from _wrapper_base import add_health, base_parser, serve
+
+# Family-specific request fields. A family lists the ones its generate_image
+# accepts in FamilySpec.extra_fields; the rest are rejected when set.
+EXTRA_FIELDS = (
+    "scheduler", "step_cache_ratio", "teacache_ratio",
+    "uncond_skip_layers", "pid_decode", "pid_degrade_sigma",
+)
+
+
+class ImageGenRequest(BaseModel):
+    model: str = ""
+    prompt: str
+    negative_prompt: Optional[str] = None
+    n: int = 1
+    size: Optional[str] = None
+    response_format: str = "b64_json"
+    images: Optional[list[str]] = None
+    image_strength: Optional[float] = None
+    # Accepted for client compatibility with mflux2; editing is implied by `images`.
+    edit_mode: Optional[bool] = None
+    # Merged from config defaults by the router.
+    steps: Optional[int] = None
+    guidance_scale: Optional[float] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    seed: Optional[int] = None
+    # Family-specific (see EXTRA_FIELDS).
+    scheduler: Optional[str] = None
+    step_cache_ratio: Optional[float] = None
+    teacache_ratio: Optional[float] = None
+    uncond_skip_layers: Optional[list[int]] = None
+    pid_decode: Optional[bool] = None
+    pid_degrade_sigma: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class FamilySpec:
+    label: str                       # backend name, used in messages and logs
+    description: str                 # argparse description
+    model_class: str                 # "module.path:ClassName"
+    supports_edit: bool
+    extra_fields: frozenset[str] = frozenset()
+    # Adds family-specific CLI flags and maps parsed args to extra __init__ kwargs.
+    add_args: Callable[[argparse.ArgumentParser], None] | None = None
+    init_kwargs: Callable[[argparse.Namespace], dict] = field(default=lambda args: {})
+
+
+class BadRequest(Exception):
+    pass
+
+
+class GenerationAborted(Exception):
+    pass
+
+
+class ProgressCallback:
+    """Registered on the model's CallbackRegistry for one request (all n images)."""
+
+    def __init__(self, n_images: int, push: Callable[[dict], None] | None):
+        self._n = n_images
+        self._push = push
+        self._done_before = 0      # steps finished in earlier images
+        self._per_image = 0
+        self._step = 0             # steps done in the current image
+        self._t1: float | None = None  # first in_loop call: the ETA clock
+        self.abort_event = threading.Event()
+
+    def call_before_loop(self, seed, prompt, latents, config, **kw):
+        self._done_before += self._step
+        self._step = 0
+        # img2img starts later in the schedule; only the remaining steps run.
+        self._per_image = config.num_inference_steps - getattr(config, "init_time_step", 0)
+
+    def call_in_loop(self, t, seed, prompt, latents, config, time_steps, **kw):
+        if self.abort_event.is_set():
+            raise GenerationAborted()
+        self._step += 1
+        if self._push is None:
+            return
+        step = self._done_before + self._step
+        total = max(self._per_image * self._n, step)
+        # Most mflux loops call this before evaluating the step (MLX is lazy), so the
+        # time since the first call covers step-1 steps. 0 = no estimate yet. For the
+        # loops that evaluate first, the ETA is one step too high.
+        now = time.time()
+        if self._t1 is None:
+            self._t1 = now
+        per_step = (now - self._t1) / (step - 1) if step > 1 else 0
+        self._push({
+            "type": "progress", "step": step, "total": total,
+            "percent": int(step / total * 100),
+            "eta_seconds": round(per_step * (total - step + 1), 1),
+        })
+
+
+def _encode_png(result: Any) -> str:
+    img = getattr(result, "image", result)  # GeneratedImage or a raw PIL image
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def _parse_size(size: str | None) -> tuple[int, int] | None:
+    if not size:
+        return None
+    try:
+        w, h = size.lower().split("x")
+        return int(w), int(h)
+    except ValueError:
+        raise BadRequest(f"size must look like WIDTHxHEIGHT, got {size!r}")
+
+
+class _Job:
+    """One validated request: generate_image kwargs, seeds and temp files."""
+
+    def __init__(self, spec: FamilySpec, req: ImageGenRequest, edit_endpoint: bool):
+        self.tmp_files: list[str] = []
+        if req.n < 1:
+            raise BadRequest("n must be at least 1")
+        unsupported = [f for f in EXTRA_FIELDS if f not in spec.extra_fields and getattr(req, f) is not None]
+        if unsupported:
+            raise BadRequest(f"{spec.label} does not accept: {', '.join(unsupported)}")
+        if (edit_endpoint or req.images) and not spec.supports_edit:
+            raise BadRequest(f"{spec.label} does not support image editing (text-to-image only)")
+        if edit_endpoint and not req.images:
+            raise BadRequest("/v1/images/edits needs at least one image in `images`")
+        if req.images and len(req.images) > 1:
+            raise BadRequest(f"{spec.label} takes exactly one reference image")
+
+        kw: dict[str, Any] = {"prompt": req.prompt}
+        if req.steps is not None:
+            kw["num_inference_steps"] = req.steps
+        if req.guidance_scale is not None:
+            kw["guidance"] = req.guidance_scale
+        if req.negative_prompt:
+            kw["negative_prompt"] = req.negative_prompt
+        for f in spec.extra_fields:
+            v = getattr(req, f)
+            if v is not None:
+                kw[f] = tuple(v) if f == "uncond_skip_layers" else v
+
+        if req.images:
+            path = self._write_image(req.images[0])
+            from PIL import Image
+            with Image.open(path) as im:
+                kw["width"], kw["height"] = im.size
+            kw["image_path"] = path
+            if req.image_strength is not None:
+                kw["image_strength"] = req.image_strength
+        else:
+            if req.image_strength is not None:
+                raise BadRequest("image_strength needs a reference image in `images`")
+            dims = (req.width, req.height) if req.width and req.height else _parse_size(req.size)
+            if dims:
+                kw["width"], kw["height"] = dims
+
+        base = req.seed if req.seed is not None else int(time.time())
+        self.seeds = [base + i for i in range(req.n)]
+        self.kwargs = kw
+
+    def _write_image(self, b64: str) -> str:
+        try:
+            data = base64.b64decode(b64, validate=True)
+        except ValueError:
+            raise BadRequest("images[0] is not valid base64")
+        f = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        f.write(data)
+        f.close()
+        self.tmp_files.append(f.name)
+        try:
+            from PIL import Image
+            with Image.open(f.name) as im:
+                im.verify()
+        except Exception:
+            self.cleanup()
+            raise BadRequest("images[0] is not a readable image")
+        return f.name
+
+    def cleanup(self) -> None:
+        for p in self.tmp_files:
+            Path(p).unlink(missing_ok=True)
+        self.tmp_files = []
+
+
+def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Executor, source: str) -> FastAPI:
+    """FastAPI app serving `model` (already loaded, owned by `executor`'s single thread)."""
+    app = FastAPI()
+    add_health(app, lambda: {"model": source, "backend": spec.label, "status": "ok"})
+
+    def _reset_callbacks() -> None:
+        model.callbacks = type(model.callbacks)()  # a fresh, empty CallbackRegistry
+
+    def _work(job: _Job, cb: ProgressCallback) -> list | None:
+        """Runs on the MLX thread. None = aborted by a client disconnect."""
+        model.callbacks.register(cb)
+        try:
+            return [model.generate_image(seed=s, **job.kwargs) for s in job.seeds]
+        except GenerationAborted:
+            return None
+        except ValueError as e:  # mflux's own argument checks
+            raise BadRequest(str(e)) from e
+        finally:
+            _reset_callbacks()
+            job.cleanup()
+
+    def _response(results: list, prompt: str) -> dict:
+        return {
+            "created": int(time.time()),
+            "data": [{"b64_json": _encode_png(r), "revised_prompt": prompt} for r in results],
+        }
+
+    async def _watch(http_req: Request, cb: ProgressCallback, task: asyncio.Future) -> None:
+        while not task.done():
+            if await http_req.is_disconnected():
+                cb.abort_event.set()
+                return
+            await asyncio.sleep(0.3)
+
+    async def _handle(req: ImageGenRequest, http_req: Request, sse: bool, edit_endpoint: bool):
+        try:
+            job = _Job(spec, req, edit_endpoint)
+        except BadRequest as e:
+            return JSONResponse({"error": {"message": str(e), "type": "invalid_request_error"}}, status_code=400)
+        print(
+            f"[{spec.label}] {'edit' if req.images else 'generate'}{'(sse)' if sse else ''}:"
+            f" prompt={req.prompt!r:.80} n={req.n} seeds={job.seeds[0]}..{job.seeds[-1]}"
+            f" kwargs={ {k: v for k, v in job.kwargs.items() if k not in ('prompt', 'negative_prompt', 'image_path')} }",
+            flush=True,
+        )
+        loop = asyncio.get_running_loop()
+
+        if not sse:
+            cb = ProgressCallback(req.n, None)
+            task = loop.run_in_executor(executor, _work, job, cb)
+            watcher = asyncio.create_task(_watch(http_req, cb, task))
+            try:
+                results = await task
+            except BadRequest as e:
+                return JSONResponse({"error": {"message": str(e), "type": "invalid_request_error"}}, status_code=400)
+            finally:
+                watcher.cancel()
+            if results is None:
+                print(f"[{spec.label}] generation aborted (client disconnected)", flush=True)
+                return JSONResponse({"created": int(time.time()), "data": []})
+            return JSONResponse(_response(results, req.prompt))
+
+        queue: asyncio.Queue = asyncio.Queue()
+        cb = ProgressCallback(req.n, lambda ev: loop.call_soon_threadsafe(queue.put_nowait, ev))
+
+        def _work_sse():
+            try:
+                return _work(job, cb)
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel, also on error
+
+        task = loop.run_in_executor(executor, _work_sse)
+        watcher = asyncio.create_task(_watch(http_req, cb, task))
+
+        async def event_stream():
+            try:
+                while (event := await queue.get()) is not None:
+                    yield f"data: {json.dumps(event)}\n\n"
+                try:
+                    results = await task
+                except BadRequest as e:
+                    message = str(e)
+                except Exception as e:
+                    traceback.print_exc()
+                    message = f"generation failed: {e}"
+                else:
+                    if results is None:
+                        message = "generation aborted"
+                    else:
+                        yield f"data: {json.dumps({'type': 'done', **_response(results, req.prompt)})}\n\n"
+                        return
+                yield f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"
+            finally:
+                # On a disconnect Starlette drops this stream, often before the watcher
+                # has noticed. Harmless once the generation is finished.
+                cb.abort_event.set()
+                watcher.cancel()
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @app.post("/v1/images/generations")
+    async def generations(request: ImageGenRequest, http_req: Request, sse: bool = False):
+        return await _handle(request, http_req, sse, edit_endpoint=False)
+
+    @app.post("/v1/images/edits")
+    async def edits(request: ImageGenRequest, http_req: Request, sse: bool = False):
+        return await _handle(request, http_req, sse, edit_endpoint=True)
+
+    return app
+
+
+def build_parser(spec: FamilySpec) -> argparse.ArgumentParser:
+    parser = base_parser(spec.description)
+    parser.add_argument("--quantize", type=int, default=None, choices=[3, 4, 5, 6, 8],
+                        help="Weight quantization bits (default: unquantized)")
+    parser.add_argument("--model-path", default=None, help="Local model directory (pre-quantized or saved)")
+    parser.add_argument("--lora-paths", nargs="+", default=None, help="LoRA .safetensors paths")
+    parser.add_argument("--lora-scales", nargs="+", type=float, default=None,
+                        help="LoRA scales, one per --lora-paths entry")
+    if spec.add_args:
+        spec.add_args(parser)
+    return parser
+
+
+def load_model(spec: FamilySpec, args: argparse.Namespace) -> Any:
+    """Instantiate the family's mflux class. `--model` is an mflux alias or HF repo id."""
+    from mflux.models.common.config.model_config import ModelConfig
+
+    module_name, class_name = spec.model_class.split(":")
+    cls = getattr(importlib.import_module(module_name), class_name)
+    return cls(
+        model_config=ModelConfig.from_name(args.model),
+        quantize=args.quantize,
+        model_path=str(Path(args.model_path).expanduser()) if args.model_path else None,
+        lora_paths=[str(Path(p).expanduser()) for p in args.lora_paths] if args.lora_paths else None,
+        lora_scales=args.lora_scales,
+        **spec.init_kwargs(args),
+    )
+
+
+def main(spec: FamilySpec) -> None:
+    args = build_parser(spec).parse_args()
+    print(f"[{spec.label}] loading {args.model} (quantize={args.quantize}, model_path={args.model_path},"
+          f" loras={args.lora_paths})", flush=True)
+    # The MLX thread that loads the model must also run every generation.
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    model = executor.submit(load_model, spec, args).result()
+    print(f"[{spec.label}] model loaded, serving on {args.host}:{args.port}", flush=True)
+    serve(create_app(spec, model, executor, args.model), args.host, args.port)

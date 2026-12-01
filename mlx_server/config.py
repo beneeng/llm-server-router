@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from .backends import BACKENDS
 from .video.config import VideoConfig
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
     from .backends import Backend
 
 CONFIG_PATH = Path(os.environ.get("MLX_CONFIG", "~/.config/mlx/models.yaml")).expanduser()
+_SLIDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class ModelDefaults(BaseModel):
@@ -36,6 +38,44 @@ class ModelDefaults(BaseModel):
     def as_request_fields(self) -> dict[str, Any]:
         """Return only the fields that have non-None values."""
         return {k: v for k, v in self.model_dump().items() if v is not None}
+
+
+class SliderDef(BaseModel):
+    """One slider LoRA of the registry: a file whose strength each image request picks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    # Allowed strength range. 0 means off, so it is always inside.
+    min: float = Field(allow_inf_nan=False)
+    max: float = Field(allow_inf_nan=False)
+    # Phrase appended to the prompt while the slider is active.
+    trigger: str | None = None
+    description: str | None = None
+
+    @field_validator("path")
+    @classmethod
+    def _local_file(cls, v: str) -> str:
+        # Only local files: the server must never download one named in a config
+        # typo, and it does not run in the user's directory. Existence is checked
+        # by the model server, so a missing file does not break the whole CLI.
+        path = os.path.expanduser(v)
+        if not os.path.isabs(path) or not path.endswith(".safetensors"):
+            raise ValueError(f"must be an absolute path (or ~/...) to a .safetensors file, got {v!r}")
+        return path
+
+    @field_validator("trigger")
+    @classmethod
+    def _non_blank(cls, v: str | None) -> str | None:
+        if v is not None and not v.strip():
+            raise ValueError("must not be blank")
+        return v.strip() if v is not None else None
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "SliderDef":
+        if not (self.min <= 0 <= self.max and self.min < self.max):
+            raise ValueError(f"need min <= 0 <= max and min < max, got min={self.min}, max={self.max}")
+        return self
 
 
 class ModelConfig(BaseModel):
@@ -83,8 +123,13 @@ class ModelConfig(BaseModel):
     # Settings of a video (job backend) model. Required for those, forbidden for
     # server models.
     video: VideoConfig | None = None
+    # Ids from the top-level `sliders:` registry that requests to this image model
+    # may use. Their order is the order of application and of appended triggers.
+    sliders: list[str] = []
     # Assigned at load time by ServerConfig; stays 0 for job models.
     port: int = 0
+    # The definitions behind `sliders`, filled in by ServerConfig.
+    _slider_defs: dict[str, SliderDef] = PrivateAttr(default_factory=dict)
 
     @field_validator("source")
     @classmethod
@@ -131,6 +176,27 @@ class ModelConfig(BaseModel):
         except ValueError as exc:
             raise ValueError(f"Model {self.name!r}: {exc}") from exc
         return self
+
+    @model_validator(mode="after")
+    def _check_sliders(self) -> "ModelConfig":
+        if not self.sliders:
+            return self
+        if not BACKENDS[self.backend].supports_sliders:
+            raise ValueError(
+                f"Model {self.name!r}: backend {self.backend!r} does not support sliders"
+            )
+        if len(set(self.sliders)) != len(self.sliders):
+            raise ValueError(f"Model {self.name!r}: a slider is listed more than once")
+        return self
+
+    def slider_defs(self) -> list[tuple[str, SliderDef]]:
+        """(id, definition) of this model's sliders, in `sliders` order."""
+        missing = [i for i in self.sliders if i not in self._slider_defs]
+        if missing:
+            raise ValueError(
+                f"Model {self.name!r}: sliders {missing} are only resolved by ServerConfig"
+            )
+        return [(i, self._slider_defs[i]) for i in self.sliders]
 
     @property
     def is_job(self) -> bool:
@@ -185,7 +251,27 @@ class ServerConfig(BaseModel):
     video_memory_wait_minutes: float = 60
     # Largest accepted request body of POST /v1/videos, uploads included.
     video_upload_limit_mb: int = 1024
+    # Registry of slider LoRAs; image models pick from it with their `sliders:` list.
+    sliders: dict[str, SliderDef] = {}
     models: list[ModelConfig] = []
+
+    @model_validator(mode="after")
+    def resolve_sliders(self) -> "ServerConfig":
+        for slider_id in self.sliders:
+            if not _SLIDER_ID.fullmatch(slider_id):
+                raise ValueError(
+                    f"Invalid slider id {slider_id!r}: use letters, digits, '.', '_' and '-', "
+                    "starting with a letter or digit"
+                )
+        for model in self.models:
+            unknown = [i for i in model.sliders if i not in self.sliders]
+            if unknown:
+                raise ValueError(
+                    f"Model {model.name!r}: unknown slider(s) {unknown}. "
+                    f"Defined: {sorted(self.sliders)}"
+                )
+            model._slider_defs = {i: self.sliders[i] for i in model.sliders}
+        return self
 
     @model_validator(mode="after")
     def assign_ports(self) -> "ServerConfig":
@@ -226,5 +312,6 @@ def load_config(path: Path = CONFIG_PATH) -> ServerConfig:
     models_raw = raw.get("models", [])
     return ServerConfig(
         **server_raw,
+        sliders=raw.get("sliders") or {},
         models=[ModelConfig(**m) for m in models_raw],
     )

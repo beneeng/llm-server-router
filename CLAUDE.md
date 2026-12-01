@@ -393,6 +393,23 @@ wrapper imports `from mflux import Flux1`, which fails since 0.18 already; no co
   `models.example.yaml`, `memory_gb` estimated).
   Krea-2 repos are gated. Pre-download with `hf download`: ~27-62 GB each, beyond the 120 s port timeout.
 
+**Slider LoRAs (`_mflux_sliders.py`; krea2, mflux2, mflux-ideogram)** - registry `sliders:` at the top of models.yaml,
+per-model `sliders: [ids]`, request field `sliders: {id: scale}`. The wrapper gets the definitions as `--sliders <json>`
+(requests name ids, never paths). Layers are read once per model process and put on the transformer only while a request
+uses them, as `FusedLoRALinear(base, static adapters + sliders)`; without active sliders the model is untouched.
+- Never go through `LoRALoader.load_and_apply_lora` here: it bakes by default (irreversible, strength frozen) and only
+  warns about unmatched keys. The bank calls the private `_apply_lora_with_mapping` to reject partial matches; check a
+  mflux bump with `tests/test_mflux_image_env.py` and `tests/test_mflux_sliders_env.py` (both need `MLX_IMAGE_ENV`;
+  the latter takes real files via `MLX_SLIDER_FILES`).
+- Compiled functions must be rebuilt per generation for a swap to take effect. krea2, flux2 and ideogram do that.
+  qwen-image-21 caches compiled state (cleared by its `inference_projections()`); test that before adding it. moss-image
+  and flux3-klein are only untested, adding one is a `SliderFamily` plus `supports_sliders`.
+- mflux2 rebuilds the model on a txt2img/edit switch; the bank is dropped with it.
+- Each used slider costs about its file size in memory (twice on Ideogram, which has two transformers).
+- LoKr files do not load on 3/5/6-bit weights (mflux computes the width wrongly). DoRA is rejected.
+- A changed slider file needs a model restart, a changed config a router restart.
+- Opt-in live check: `MLX_LIVE_SLIDERS=<model> pytest tests/test_sliders_live.py -s` (router running).
+
 **Gemma 4 repetition collapse** — separate structural bug triggered by large system prompts (>10K chars) or many tool definitions (>5-6). Not fixable with `repetition_penalty`. Gemma is excluded from opencode; use via Pi harness or direct curl.
 
 **Qwen3 tool-call parser (AutoToolParser cross-contamination)** — Without `--enable-auto-tool-choice --tool-call-parser qwen`, vllm-mlx falls back to `AutoToolParser("auto")` which tries the Gemma4 format (`<|tool_call>`) *first*. When qwen3.6-moe occasionally generates `<|tool_call>` format (4-bit quantization artifact), the Gemma4 parser fires and fails silently — the tool call content is suppressed, Pi sees the stream end without a `finish_reason`, and reports "output stopped". **Fix**: all Qwen models have `--enable-auto-tool-choice --tool-call-parser qwen` in `extra_args`, which uses `QwenToolParser` directly. The router also normalizes `<|tool_call>` → `<tool_call>` / `<tool_call|>` → `</tool_call>` in assistant message history for non-multimodal models, breaking the feedback loop where Pi stores the malformed content and the model imitates the wrong format.

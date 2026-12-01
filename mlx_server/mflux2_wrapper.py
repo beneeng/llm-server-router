@@ -20,6 +20,9 @@ The done event contains all N images. Batch cannot be aborted mid-generation.
 
 All mflux2 model entries (flux2-klein-fast, flux2-klein-hifi, etc.)
 can be used for both txt2img and img2img without any model-ID change.
+
+`sliders` picks slider LoRAs and their strength for one request (see
+_mflux_sliders.py), on every path above.
 """
 from __future__ import annotations
 
@@ -31,9 +34,10 @@ import json
 import tempfile
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -41,6 +45,10 @@ from pydantic import BaseModel
 
 from tqdm import tqdm as _tqdm_base
 
+from _mflux_image_app import error_response
+from _mflux_sliders import (
+    FLUX2, SliderBank, SliderLoadError, SliderRequestError, add_sliders_argument, prepare,
+)
 from _wrapper_base import add_health, base_parser, serve
 
 
@@ -50,6 +58,8 @@ _model_source: str = ""
 _model_init_kwargs: dict = {}
 _mlx_executor: concurrent.futures.ThreadPoolExecutor | None = None
 _tqdm_local = threading.local()
+_sliders: dict | None = None
+_bank: SliderBank | None = None   # belongs to the current _model
 
 
 class GenerationAborted(Exception):
@@ -87,6 +97,7 @@ class ImageGenRequest(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None
     seed: Optional[int] = None
+    sliders: Any = None  # {slider id: strength}
 
 
 class ProgressCallback:
@@ -157,18 +168,33 @@ def _inject_negative_prompt(neg_prompt: str | None):
         print("[mflux2] _inject_negative_prompt: patch removed", flush=True)
 
 
+@contextmanager
+def _request_scope(request: ImageGenRequest, active: tuple):
+    """The model changes of one request. Enter on the MLX thread, after _ensure_mode."""
+    global _bank
+    with _inject_negative_prompt(request.negative_prompt):
+        if not active:
+            yield
+            return
+        if _bank is None:
+            _bank = SliderBank(_model, _sliders, FLUX2)
+        with _bank.apply(active):
+            yield
+
+
 app = FastAPI()
 add_health(app, lambda: {"model": _model_source, "status": "ok"})
 
 
 def _ensure_mode(mode: str) -> None:
-    global _model, _model_mode
+    global _model, _model_mode, _bank
     if _model_mode == mode:
         return
     print(f"[mflux2] switching model mode: {_model_mode!r} → {mode!r}", flush=True)
     from mflux.models.common.config.model_config import ModelConfig
     model_config = ModelConfig.from_name(_model_source)
     kwargs = {**_model_init_kwargs, "model_config": model_config}
+    _bank = None  # its layers hang on the old model's weights
     if mode == "edit":
         from mflux.models.flux2.variants.edit.flux2_klein_edit import Flux2KleinEdit
         _model = Flux2KleinEdit(**kwargs)
@@ -222,7 +248,13 @@ def _generate_sequential(seeds: list[int], push=None, **kwargs) -> list:
     return results
 
 
-async def _run_edit_generate(request: ImageGenRequest, http_req: Request) -> JSONResponse:
+def _sse_failure(exc: Exception) -> str:
+    traceback.print_exception(exc)
+    message = f"generation failed: {exc}"
+    return f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"
+
+
+async def _run_edit_generate(request: ImageGenRequest, http_req: Request, active: tuple) -> JSONResponse:
     width, height = _resolve_dims(request)
     steps = request.steps or 4
     guidance = request.guidance_scale if request.guidance_scale is not None else 1.0
@@ -245,7 +277,7 @@ async def _run_edit_generate(request: ImageGenRequest, http_req: Request) -> JSO
         _ensure_mode("edit")
         _model.callbacks.register(cb)
         try:
-            with _inject_negative_prompt(request.negative_prompt):
+            with _request_scope(request, active):
                 return _model.generate_image(
                     seed=base_seed,
                     prompt=request.prompt,
@@ -287,9 +319,9 @@ async def _run_edit_generate(request: ImageGenRequest, http_req: Request) -> JSO
     })
 
 
-async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResponse:
+async def _run_generate(request: ImageGenRequest, http_req: Request, active: tuple) -> JSONResponse:
     if request.edit_mode and request.images:
-        return await _run_edit_generate(request, http_req)
+        return await _run_edit_generate(request, http_req, active)
 
     n_ref = len(request.images) if request.images else 0
     width_r, height_r = _resolve_dims(request)
@@ -321,7 +353,7 @@ async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResp
             _ensure_mode("txt2img")
             try:
                 seeds = [base_seed + i for i in range(request.n)]
-                with _inject_negative_prompt(request.negative_prompt):
+                with _request_scope(request, active):
                     return _generate_sequential(
                         seeds,
                         prompt=request.prompt,
@@ -368,7 +400,7 @@ async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResp
             _ensure_mode("txt2img")
             _model.callbacks.register(cb)
             try:
-                with _inject_negative_prompt(request.negative_prompt):
+                with _request_scope(request, active):
                     return _model.generate_image(
                         seed=base_seed,
                         prompt=request.prompt,
@@ -411,7 +443,7 @@ async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResp
         })
 
 
-async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> StreamingResponse:
+async def _run_generate_sse(request: ImageGenRequest, http_req: Request, active: tuple) -> StreamingResponse:
     """SSE path for image generation and editing.
 
     n=1: uses ProgressCallback hooked into mflux's CallbackRegistry.
@@ -451,7 +483,7 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
             t0_ref[0] = time.time()
             try:
                 _ensure_mode("txt2img")
-                with _inject_negative_prompt(request.negative_prompt):
+                with _request_scope(request, active):
                     return _generate_sequential(
                         seeds,
                         push=_push_batch_progress,
@@ -463,8 +495,6 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
                         image_path=image_path,
                         image_strength=request.image_strength,
                     )
-            except Exception:
-                return None
             finally:
                 _tqdm_local.push_fn = None
                 _cleanup(tmp_files)
@@ -491,9 +521,10 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
                     if event is None:
                         break
                     yield f"data: {json.dumps(event)}\n\n"
-                results = await gen_task
-                if results is None:
-                    yield f"data: {json.dumps({'type': 'error', 'message': 'generation failed'})}\n\n"
+                try:
+                    results = await gen_task
+                except Exception as exc:
+                    yield _sse_failure(exc)
                 else:
                     images_data = []
                     for result in results:
@@ -513,7 +544,7 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
         _ensure_mode("edit" if use_edit else "txt2img")
         _model.callbacks.register(cb)
         try:
-            with _inject_negative_prompt(request.negative_prompt):
+            with _request_scope(request, active):
                 if use_edit:
                     return _model.generate_image(
                         seed=base_seed,
@@ -566,7 +597,11 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
                     break
                 yield f"data: {json.dumps(event)}\n\n"
 
-            result = await gen_task
+            try:
+                result = await gen_task
+            except Exception as exc:
+                yield _sse_failure(exc)
+                return
             if result is None:
                 print("[mflux2] SSE generation aborted (client disconnected)", flush=True)
                 yield f"data: {json.dumps({'type': 'error', 'message': 'generation aborted'})}\n\n"
@@ -581,22 +616,33 @@ async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> Stre
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
+async def _handle(request: ImageGenRequest, http_req: Request, sse: bool):
+    try:
+        selection = prepare(request.sliders, request.prompt, _sliders, FLUX2)
+    except SliderRequestError as exc:
+        return error_response(400, str(exc))
+    request = request.model_copy(update={"prompt": selection.prompt})
+    if sse:
+        return await _run_generate_sse(request, http_req, selection.active)
+    try:
+        return await _run_generate(request, http_req, selection.active)
+    except SliderLoadError as exc:
+        traceback.print_exc()
+        return error_response(500, str(exc))
+
+
 @app.post("/v1/images/generations")
 async def generate_images(request: ImageGenRequest, http_req: Request, sse: bool = False):
-    if sse:
-        return await _run_generate_sse(request, http_req)
-    return await _run_generate(request, http_req)
+    return await _handle(request, http_req, sse)
 
 
 @app.post("/v1/images/edits")
 async def edit_images(request: ImageGenRequest, http_req: Request, sse: bool = False):
-    if sse:
-        return await _run_generate_sse(request, http_req)
-    return await _run_generate(request, http_req)
+    return await _handle(request, http_req, sse)
 
 
 def main():
-    global _model, _model_source, _model_init_kwargs, _mlx_executor
+    global _model, _model_source, _model_init_kwargs, _mlx_executor, _sliders
 
     parser = base_parser("mflux FLUX.2-klein unified image generation server")
     parser.add_argument(
@@ -615,9 +661,11 @@ def main():
         "--model-path", default=None,
         help="Local model directory override",
     )
+    add_sliders_argument(parser)
     args = parser.parse_args()
 
     _model_source = args.model
+    _sliders = args.sliders
 
     lora_paths = None
     if args.lora_paths:

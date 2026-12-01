@@ -103,6 +103,39 @@ SSE events (each line: `data: <json>\n\n`):
 | done | `{"type":"done","created":N,"data":[{"b64_json":"...","revised_prompt":"..."}]}` | all |
 | error | `{"type":"error","message":"..."}` | all |
 
+### Slider LoRAs (mflux2, mflux-ideogram, krea2)
+
+```bash
+curl -s http://localhost:6300/v1/models   # entries with "sliders": [{id, min, max, trigger?, description?}]
+
+curl -X POST http://localhost:6300/v1/images/generations \
+  -H "Content-Type: application/json" \
+  -d '{"model":"krea2-turbo","prompt":"a portrait","seed":42,"sliders":{"krea2-detail":1.5,"krea2-realism":-1}}'
+```
+
+- Value = raw LoRA scale inside the slider's `min`..`max`; negative values allowed. 0 / omitted = off.
+- Works on generations and edits, for all `n` images. OpenAI SDK clients pass it via `extra_body`.
+- An active slider's `trigger` is appended to the prompt unless already there; `revised_prompt` shows the result.
+  Ideogram JSON captions: write the trigger into the caption yourself (400 otherwise).
+- 400: model without sliders, unknown id, out of range, not a number. 500: the configured file cannot be used.
+- First use of a slider reads its file (a few seconds); it stays cached until the model restarts.
+
+Config (`models.yaml`; restart the router after changes):
+
+```yaml
+sliders:                       # registry
+  krea2-detail:
+    path: ~/.local/share/mlx/loras/detail_slider.safetensors   # local file only
+    min: -2
+    max: 2
+    trigger: xTriggerWord      # optional
+    description: Level of detail   # optional
+models:
+  - name: krea2-turbo
+    backend: krea2
+    sliders: [krea2-detail]    # ids this model offers, in application order
+```
+
 ### Ideogram 4 (mflux-ideogram backend)
 
 ```bash
@@ -270,9 +303,10 @@ Caller values take precedence.
 
 | Status | Meaning |
 |--------|---------|
-| 400 | Missing model, image on text-only model, bad request, video model on a proxy endpoint, unsupported video field |
+| 400 | Missing model, image on text-only model, bad request, video model on a proxy endpoint, unsupported video field, invalid `sliders` |
 | 404 | Unknown model alias or video id |
 | 403 / 429 / 507 | Video submit: gated repo or cross origin / queue full / not enough disk |
+| 500 | Image generation failed, e.g. a configured slider file cannot be used (SSE: `error` event) |
 | 503 | Backend failed to start or disconnected mid-stream; also a `may_evict: false` model that does not fit in memory (nothing is evicted for it) |
 
 ## For the complete spec

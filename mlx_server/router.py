@@ -141,10 +141,16 @@ app.add_exception_handler(ApiError, api_error_response)
 @app.get("/v1/models")
 async def list_models() -> JSONResponse:
     cfg = _config()
-    data = [
-        {"id": m.name, "object": "model", "owned_by": "mlx-community"}
-        for m in cfg.models
-    ]
+    data = []
+    for m in cfg.models:
+        entry: dict = {"id": m.name, "object": "model", "owned_by": "mlx-community"}
+        if m.sliders:
+            # What a client needs to use them; never the file paths.
+            entry["sliders"] = [
+                {"id": i, **d.model_dump(exclude_none=True, exclude={"path"})}
+                for i, d in m.slider_defs()
+            ]
+        data.append(entry)
     return JSONResponse({"object": "list", "data": data})
 
 
@@ -200,6 +206,18 @@ async def proxy(path: str, request: Request) -> Response:
             status_code=400,
             content={"error": {
                 "message": f"Model '{model_name}' generates video; submit jobs to POST /v1/videos.",
+                "type": "invalid_request_error",
+            }},
+        )
+
+    # --- sliders on a model without any: reject before starting or evicting models.
+    # Ids and values are checked by the model server.
+    if (model_cfg.modality == "image" and isinstance(body, dict)
+            and body.get("sliders") not in (None, {}) and not model_cfg.sliders):
+        return JSONResponse(
+            status_code=400,
+            content={"error": {
+                "message": f"Model '{model_name}' has no sliders.",
                 "type": "invalid_request_error",
             }},
         )

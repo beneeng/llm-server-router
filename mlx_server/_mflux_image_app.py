@@ -28,6 +28,9 @@ SSE progress via ?sse=true (same event format as mflux2):
   error:    {"type":"error","message":"..."}
 With n>1 the images are generated one after another (seeds seed, seed+1, ...);
 progress counts denoising steps across all of them.
+
+`sliders` (families with a `slider_family`) picks slider LoRAs and their strength
+for this request; see _mflux_sliders.py.
 """
 from __future__ import annotations
 
@@ -35,6 +38,7 @@ import argparse
 import asyncio
 import base64
 import concurrent.futures
+import contextlib
 import importlib
 import io
 import json
@@ -51,6 +55,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from _mflux_sliders import (
+    Slider, SliderBank, SliderFamily, SliderLoadError, SliderRequestError, add_sliders_argument, prepare,
+)
 from _wrapper_base import add_health, base_parser, serve
 
 # Family-specific request fields. A family lists the ones its generate_image
@@ -78,6 +85,8 @@ class ImageGenRequest(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None
     seed: Optional[int] = None
+    # {slider id: strength}. Untyped so that every mistake is our 400, never coerced.
+    sliders: Any = None
     # Family-specific (see EXTRA_FIELDS).
     scheduler: Optional[str] = None
     step_cache_ratio: Optional[float] = None
@@ -100,6 +109,8 @@ class FamilySpec:
     # Set for models that take `image_paths` (1..N, no image_strength) instead of one `image_path`.
     max_reference_images: int | None = None
     supports_negative_prompt: bool = True
+    # Set for families that take slider LoRAs (their backend has supports_sliders).
+    slider_family: SliderFamily | None = None
 
 
 class BadRequest(Exception):
@@ -150,6 +161,11 @@ class ProgressCallback:
         })
 
 
+def error_response(status: int, message: str) -> JSONResponse:
+    kind = "invalid_request_error" if status < 500 else "server_error"
+    return JSONResponse({"error": {"message": message, "type": kind}}, status_code=status)
+
+
 def _encode_png(result: Any) -> str:
     img = getattr(result, "image", result)  # GeneratedImage or a raw PIL image
     buf = io.BytesIO()
@@ -170,7 +186,8 @@ def _parse_size(size: str | None) -> tuple[int, int] | None:
 class _Job:
     """One validated request: generate_image kwargs, seeds and temp files."""
 
-    def __init__(self, spec: FamilySpec, req: ImageGenRequest, edit_endpoint: bool):
+    def __init__(self, spec: FamilySpec, req: ImageGenRequest, edit_endpoint: bool,
+                 sliders: dict[str, Slider] | None = None):
         self.tmp_files: list[str] = []
         if req.n < 1:
             raise BadRequest("n must be at least 1")
@@ -192,8 +209,14 @@ class _Job:
                 raise BadRequest(f"{spec.label} does not accept: image_strength")
             if not req.images:
                 raise BadRequest("image_strength needs a reference image in `images`")
+        try:
+            selection = prepare(req.sliders, req.prompt, sliders, spec.slider_family)
+        except SliderRequestError as e:
+            raise BadRequest(str(e)) from e
+        self.active = selection.active
+        self.prompt = selection.prompt
 
-        kw: dict[str, Any] = {"prompt": req.prompt}
+        kw: dict[str, Any] = {"prompt": self.prompt}
         if req.steps is not None:
             kw["num_inference_steps"] = req.steps
         if req.guidance_scale is not None:
@@ -249,8 +272,11 @@ class _Job:
         self.tmp_files = []
 
 
-def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Executor, source: str) -> FastAPI:
+def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Executor, source: str,
+               sliders: dict[str, Slider] | None = None, bank: SliderBank | None = None) -> FastAPI:
     """FastAPI app serving `model` (already loaded, owned by `executor`'s single thread)."""
+    if bank is None and sliders:
+        bank = SliderBank(model, sliders, spec.slider_family)
     app = FastAPI()
     add_health(app, lambda: {"model": source, "backend": spec.label, "status": "ok"})
 
@@ -261,7 +287,8 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
         """Runs on the MLX thread. None = aborted by a client disconnect."""
         model.callbacks.register(cb)
         try:
-            return [model.generate_image(seed=s, **job.kwargs) for s in job.seeds]
+            with bank.apply(job.active) if job.active else contextlib.nullcontext():
+                return [model.generate_image(seed=s, **job.kwargs) for s in job.seeds]
         except GenerationAborted:
             return None
         except ValueError as e:  # mflux's own argument checks
@@ -285,12 +312,13 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
 
     async def _handle(req: ImageGenRequest, http_req: Request, sse: bool, edit_endpoint: bool):
         try:
-            job = _Job(spec, req, edit_endpoint)
+            job = _Job(spec, req, edit_endpoint, sliders)
         except BadRequest as e:
-            return JSONResponse({"error": {"message": str(e), "type": "invalid_request_error"}}, status_code=400)
+            return error_response(400, str(e))
         print(
             f"[{spec.label}] {'edit' if req.images else 'generate'}{'(sse)' if sse else ''}:"
-            f" prompt={req.prompt!r:.80} n={req.n} seeds={job.seeds[0]}..{job.seeds[-1]}"
+            f" prompt={job.prompt!r:.80} n={req.n} seeds={job.seeds[0]}..{job.seeds[-1]}"
+            f" sliders={ {s.id: v for s, v in job.active} }"
             f" kwargs={ {k: v for k, v in job.kwargs.items() if k not in ('prompt', 'negative_prompt', 'image_path', 'image_paths')} }",
             flush=True,
         )
@@ -303,13 +331,16 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
             try:
                 results = await task
             except BadRequest as e:
-                return JSONResponse({"error": {"message": str(e), "type": "invalid_request_error"}}, status_code=400)
+                return error_response(400, str(e))
+            except SliderLoadError as e:
+                traceback.print_exc()
+                return error_response(500, str(e))
             finally:
                 watcher.cancel()
             if results is None:
                 print(f"[{spec.label}] generation aborted (client disconnected)", flush=True)
                 return JSONResponse({"created": int(time.time()), "data": []})
-            return JSONResponse(_response(results, req.prompt))
+            return JSONResponse(_response(results, job.prompt))
 
         queue: asyncio.Queue = asyncio.Queue()
         cb = ProgressCallback(req.n, lambda ev: loop.call_soon_threadsafe(queue.put_nowait, ev))
@@ -338,7 +369,7 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
                     if results is None:
                         message = "generation aborted"
                     else:
-                        yield f"data: {json.dumps({'type': 'done', **_response(results, req.prompt)})}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', **_response(results, job.prompt)})}\n\n"
                         return
                 yield f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"
             finally:
@@ -368,6 +399,8 @@ def build_parser(spec: FamilySpec) -> argparse.ArgumentParser:
     parser.add_argument("--lora-paths", nargs="+", default=None, help="LoRA .safetensors paths")
     parser.add_argument("--lora-scales", nargs="+", type=float, default=None,
                         help="LoRA scales, one per --lora-paths entry")
+    if spec.slider_family:
+        add_sliders_argument(parser)
     if spec.add_args:
         spec.add_args(parser)
     return parser
@@ -397,4 +430,5 @@ def main(spec: FamilySpec) -> None:
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     model = executor.submit(load_model, spec, args).result()
     print(f"[{spec.label}] model loaded, serving on {args.host}:{args.port}", flush=True)
-    serve(create_app(spec, model, executor, args.model), args.host, args.port)
+    app = create_app(spec, model, executor, args.model, sliders=getattr(args, "sliders", None))
+    serve(app, args.host, args.port)

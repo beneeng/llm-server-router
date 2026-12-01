@@ -7,6 +7,7 @@ SSE format live in `_mflux_image_app.py`.
 from __future__ import annotations
 
 from _mflux_image_app import FamilySpec, main
+from _mflux_sliders import KREA2
 
 SPEC = FamilySpec(
     label="krea2",
@@ -14,6 +15,7 @@ SPEC = FamilySpec(
     model_class="mflux.models.krea2.variants.txt2img.krea2:Krea2",
     supports_edit=True,
     extra_fields=frozenset({"scheduler", "pid_decode", "pid_degrade_sigma"}),
+    slider_family=KREA2,
 )
 
 if __name__ == "__main__":

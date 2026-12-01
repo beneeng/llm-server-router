@@ -20,24 +20,31 @@ Batch (n>1): sequential calls to generate_image (no tensor-batched batch API);
 progress counts denoising steps across all images.
 
 A client disconnect stops the generation at the next step.
+
+`sliders` picks slider LoRAs and their strength for one request; they apply to
+both transformers (see _mflux_sliders.py).
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import concurrent.futures
+import contextlib
 import io
 import json
 import time
 import traceback
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from _mflux_image_app import GenerationAborted, ProgressCallback
+from _mflux_image_app import GenerationAborted, ProgressCallback, error_response
+from _mflux_sliders import (
+    IDEOGRAM4, SliderBank, SliderLoadError, SliderRequestError, add_sliders_argument, prepare,
+)
 from _wrapper_base import add_health, base_parser, serve
 
 
@@ -45,6 +52,8 @@ _model = None
 _model_source: str = ""
 _model_init_kwargs: dict = {}
 _mlx_executor: concurrent.futures.ThreadPoolExecutor | None = None
+_sliders: dict | None = None
+_bank: SliderBank | None = None
 
 STEP_TO_PRESET: dict[int, str] = {
     12: "V4_TURBO_12",
@@ -66,6 +75,7 @@ class ImageGenRequest(BaseModel):
     height: Optional[int] = None
     seed: Optional[int] = None
     preset: Optional[str] = None  # V4_TURBO_12 | V4_DEFAULT_20 | V4_QUALITY_48
+    sliders: Any = None  # {slider id: strength}
 
 
 def _resolve_preset_and_steps(req: ImageGenRequest) -> tuple[str | None, int | None]:
@@ -98,7 +108,7 @@ app = FastAPI()
 add_health(app, lambda: {"model": _model_source, "status": "ok"})
 
 
-def _generate_all(request: ImageGenRequest, cb: ProgressCallback) -> list | None:
+def _generate_all(request: ImageGenRequest, cb: ProgressCallback, active: tuple = ()) -> list | None:
     """Runs on the MLX thread. None = aborted by a client disconnect."""
     width, height = _resolve_dims(request)
     preset, num_steps = _resolve_preset_and_steps(request)
@@ -106,23 +116,25 @@ def _generate_all(request: ImageGenRequest, cb: ProgressCallback) -> list | None
     print(
         f"generate: prompt={request.prompt!r:.80}"
         f" n={request.n} preset={preset!r} steps={num_steps}"
-        f" guidance={request.guidance_scale} size={width}x{height} seed={base_seed}",
+        f" guidance={request.guidance_scale} size={width}x{height} seed={base_seed}"
+        f" sliders={ {s.id: v for s, v in active} }",
         flush=True,
     )
     _model.callbacks.register(cb)
     try:
-        return [
-            _model.generate_image(
-                seed=base_seed + i,
-                prompt=request.prompt,
-                num_inference_steps=num_steps,
-                height=height,
-                width=width,
-                guidance=request.guidance_scale,
-                preset=preset,
-            )
-            for i in range(request.n)
-        ]
+        with _bank.apply(active) if active else contextlib.nullcontext():
+            return [
+                _model.generate_image(
+                    seed=base_seed + i,
+                    prompt=request.prompt,
+                    num_inference_steps=num_steps,
+                    height=height,
+                    width=width,
+                    guidance=request.guidance_scale,
+                    preset=preset,
+                )
+                for i in range(request.n)
+            ]
     except GenerationAborted:
         print("[ideogram4] generation aborted (client disconnected)", flush=True)
         return None
@@ -147,12 +159,15 @@ async def _watch(http_req: Request, cb: ProgressCallback, task: asyncio.Future) 
         await asyncio.sleep(0.3)
 
 
-async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResponse:
+async def _run_generate(request: ImageGenRequest, http_req: Request, active: tuple) -> JSONResponse:
     cb = ProgressCallback(request.n, None)
-    task = asyncio.get_running_loop().run_in_executor(_mlx_executor, _generate_all, request, cb)
+    task = asyncio.get_running_loop().run_in_executor(_mlx_executor, _generate_all, request, cb, active)
     watcher = asyncio.create_task(_watch(http_req, cb, task))
     try:
         results = await task
+    except SliderLoadError as exc:
+        traceback.print_exc()
+        return error_response(500, str(exc))
     finally:
         watcher.cancel()
     if results is None:
@@ -160,14 +175,14 @@ async def _run_generate(request: ImageGenRequest, http_req: Request) -> JSONResp
     return JSONResponse(_response(results, request.prompt))
 
 
-async def _run_generate_sse(request: ImageGenRequest, http_req: Request) -> StreamingResponse:
+async def _run_generate_sse(request: ImageGenRequest, http_req: Request, active: tuple) -> StreamingResponse:
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
     cb = ProgressCallback(request.n, lambda ev: loop.call_soon_threadsafe(queue.put_nowait, ev))
 
     def _work():
         try:
-            return _generate_all(request, cb)
+            return _generate_all(request, cb, active)
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)  # sentinel, also on error
 
@@ -205,13 +220,18 @@ async def generate_images(request: ImageGenRequest, http_req: Request, sse: bool
             f"[ideogram4] negative_prompt ignored (not supported by Ideogram4 API): {request.negative_prompt!r:.60}",
             flush=True,
         )
+    try:
+        selection = prepare(request.sliders, request.prompt, _sliders, IDEOGRAM4)
+    except SliderRequestError as exc:
+        return error_response(400, str(exc))
+    request = request.model_copy(update={"prompt": selection.prompt})
     if sse:
-        return await _run_generate_sse(request, http_req)
-    return await _run_generate(request, http_req)
+        return await _run_generate_sse(request, http_req, selection.active)
+    return await _run_generate(request, http_req, selection.active)
 
 
 def main():
-    global _model, _model_source, _model_init_kwargs, _mlx_executor
+    global _model, _model_source, _model_init_kwargs, _mlx_executor, _sliders, _bank
 
     parser = base_parser("mflux Ideogram 4 image generation server")
     parser.add_argument(
@@ -230,9 +250,11 @@ def main():
         "--model-path", default=None,
         help="Local model directory override (use with pre-quantized community models)",
     )
+    add_sliders_argument(parser)
     args = parser.parse_args()
 
     _model_source = args.model
+    _sliders = args.sliders
 
     lora_paths = None
     if args.lora_paths:
@@ -268,6 +290,8 @@ def main():
         )
 
     _mlx_executor.submit(_init_model).result()
+    if _sliders:
+        _bank = SliderBank(_model, _sliders, IDEOGRAM4)
 
     print(f"Model loaded. Starting server on {args.host}:{args.port}", flush=True)
     serve(app, args.host, args.port)

@@ -88,6 +88,14 @@ paths:
                         owned_by:
                           type: string
                           example: mlx-community
+                        sliders:
+                          type: array
+                          description: >
+                            Slider LoRAs this image model offers (see
+                            `ImageGenRequest.sliders`), in application order.
+                            Absent for models without sliders.
+                          items:
+                            $ref: "#/components/schemas/ImageSlider"
 
   /{path}:
     x-router-catch-all: true
@@ -626,6 +634,16 @@ paths:
         **Image-to-image (mflux2, `edit_mode=true`):**  The first image
         in `images` is used as reference; `image_strength` (0-1) controls
         the denoising blend: higher = more faithful to original.
+
+        **Slider LoRAs (mflux2, mflux-ideogram, krea2):**  `sliders` applies
+        configured LoRAs at a strength chosen per request, to all n images, on
+        generations and edits.  `GET /v1/models` lists each model's sliders.
+        Active sliders with a `trigger` get it appended to the prompt (see
+        `revised_prompt`).  A model without sliders, an unknown id, a value
+        outside the range or a non-number is a 400.  A configured slider file
+        that cannot be used is a 500 naming the slider (an `error` event under
+        SSE); the model is never left partly modified.  The first use of a
+        slider reads its file and can take some seconds.
       x-sse-supported: true
       parameters:
         - name: sse
@@ -656,6 +674,8 @@ paths:
                   `progress`, `done`, or `error`
         "400":
           $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
         "503":
           $ref: "#/components/responses/ApiError"
 
@@ -676,6 +696,8 @@ paths:
         has its size.  flux3-klein takes up to 10, rejects `image_strength`
         and sizes the output from the first one.
         moss-image does not support editing (400).
+
+        `sliders` works as on `/v1/images/generations`.
 
         SSE streaming supported via `?sse=true` (same event format).
       x-sse-supported: true
@@ -704,6 +726,8 @@ paths:
               schema:
                 type: string
         "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
           $ref: "#/components/responses/ApiError"
 
   # ─────────────────────────────── Video jobs ───────────────────────────────
@@ -1550,9 +1574,46 @@ components:
           type: number
           description: >
             Degradation sigma for `pid_decode` (krea2).  Default 0.0.
+        sliders:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: number
+          description: >
+            Slider LoRA strengths by id (mflux2, mflux-ideogram, krea2), e.g.
+            `{"detail": 1.5, "realism": -1}`.  The number is the raw LoRA
+            scale and must lie in the slider's `min`..`max`.  0 or an omitted id
+            leaves the slider off; the result then equals a request without it.
+            Sliders apply in the model's configured order, not in key order.
+            A `trigger` of an active slider is appended to the prompt unless it
+            is already there as a whole word.  On mflux-ideogram with a JSON
+            caption the trigger must be written into the caption (400
+            otherwise).
       required:
         - model
         - prompt
+
+    ImageSlider:
+      type: object
+      properties:
+        id:
+          type: string
+          example: detail
+        min:
+          type: number
+          example: -2
+        max:
+          type: number
+          example: 2
+        trigger:
+          type: string
+          description: Appended to the prompt while the slider is active
+        description:
+          type: string
+      required:
+        - id
+        - min
+        - max
 
     ImageGenResponse:
       type: object
@@ -1570,7 +1631,9 @@ components:
                 description: Base64-encoded PNG image
               revised_prompt:
                 type: string
-                description: Prompt used (may differ from input)
+                description: >
+                  Prompt used (may differ from input, e.g. by appended slider
+                  triggers)
       required:
         - created
         - data

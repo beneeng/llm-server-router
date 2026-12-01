@@ -22,6 +22,7 @@ Engines that run one process per request instead of a server (video) subclass
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -388,7 +389,24 @@ class Mflux(Backend):
     modalities = frozenset({"image"})
 
 
-class Mflux2(Backend):
+class SliderImageBackend(Backend):
+    """An image engine whose wrapper applies slider LoRAs per request.
+
+    The wrapper gets the model's sliders at startup (`--sliders <json>`, see
+    _mflux_sliders.py), so requests name ids and never paths.
+    """
+
+    supports_sliders = True
+
+    def extra_flags(self, model: "ModelConfig") -> list[str]:
+        if not model.sliders:
+            return []
+        specs = [{"id": i, **d.model_dump(exclude_none=True, exclude={"description"})}
+                 for i, d in model.slider_defs()]
+        return ["--sliders", json.dumps(specs)]
+
+
+class Mflux2(SliderImageBackend):
     """FLUX.2-klein unified image generation via mflux (isolated image venv).
 
     Uses Flux2KleinEdit — supports both text-to-image and image-to-image:
@@ -406,7 +424,7 @@ class Mflux2(Backend):
     modalities = frozenset({"image"})
 
 
-class MfluxIdeogram(Backend):
+class MfluxIdeogram(SliderImageBackend):
     """Ideogram 4 image generation via mflux (isolated image venv).
 
     Text-to-image only (no img2img). Supports three quality presets:
@@ -424,7 +442,7 @@ class MfluxIdeogram(Backend):
     modalities = frozenset({"image"})
 
 
-class Krea2Backend(Backend):
+class Krea2Backend(SliderImageBackend):
     """Krea 2 image generation via mflux (shared image venv).
 
     Text-to-image plus img2img edits (`image_path` + `image_strength`).

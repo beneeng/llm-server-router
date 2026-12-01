@@ -41,6 +41,8 @@ class Backend:
     modalities: frozenset[str] = frozenset()
     # True if the engine accepts image_url content blocks as input.
     accepts_image_input: bool = False
+    # True if the engine takes slider LoRAs per request (ModelConfig.sliders).
+    supports_sliders: bool = False
     # Path of the backend's own per-request metrics endpoint (polled by
     # metrics_poller), or None when it has none.
     metrics_path: str | None = None

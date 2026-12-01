@@ -88,6 +88,27 @@ for t in range(2):
     ctx.in_loop(t, None, time_steps=range(2))
 report["progress"] = [[e["step"], e["total"]] for e in pushed]
 report["ideogram_reports_steps"] = "ctx.in_loop(" in inspect.getsource(ideo.generate_image)
+import dataclasses
+import _mflux_sliders as sliders
+import mflux_ideogram_wrapper  # noqa: F401 - imports must work in this env
+import mflux2_wrapper  # noqa: F401
+from mflux.models.common.lora.mapping.lora_loader import LoRALoader
+
+report["slider_loader"] = {name: params(getattr(LoRALoader, name)) for name in (
+    "_apply_lora_with_mapping", "_build_pattern_mappings", "_get_target_module", "_replace_target_module")}
+report["slider_models"] = {}
+for family, path in (
+    ("KREA2", "mflux.models.krea2.variants.txt2img.krea2:Krea2"),
+    ("FLUX2", "mflux.models.flux2.variants.txt2img.flux2_klein:Flux2Klein"),
+    ("FLUX2", "mflux.models.flux2.variants.edit.flux2_klein_edit:Flux2KleinEdit"),
+    ("IDEOGRAM4", "mflux.models.ideogram4.variants.txt2img.ideogram4:Ideogram4"),
+):
+    spec = getattr(sliders, family)
+    declared = {name for k in cls(path).__mro__ for name in getattr(k, "__annotations__", {})}
+    report["slider_models"][path] = {
+        "missing": sorted(set(spec.transformers) - declared),
+        "targets": len(cls(spec.mapping).get_mapping()),
+    }
 print(json.dumps(report))
 """
 
@@ -162,3 +183,17 @@ def test_mflux2_wrapper_surface(report):
     assert "image_paths" in m["edit_generate"]
     assert "preset" in m["ideogram_generate"]
     assert m["config_uses_tqdm"]  # _BatchProgressTqdm hooks in there
+
+
+def test_loader_internals_used_by_the_slider_bank(report):
+    loader = report["slider_loader"]
+    assert {"transformer", "weights", "scale", "pattern_mappings", "role", "bake_lora",
+            "adapter_configs"} <= set(loader["_apply_lora_with_mapping"])
+    assert loader["_build_pattern_mappings"] == ["targets"]
+    assert loader["_get_target_module"] == ["target_path", "transformer"]
+    assert loader["_replace_target_module"] == ["replacement_layer", "target_path", "transformer"]
+
+
+def test_slider_families_match_the_model_classes(report):
+    for path, model in report["slider_models"].items():
+        assert model["missing"] == [] and model["targets"] > 0, path

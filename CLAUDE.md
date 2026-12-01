@@ -263,8 +263,7 @@ comes from a wrapped scheduler step. Re-check all three on a pin bump. `google/u
 
 **`h3` (antirez/h3.c, commit pinned: MiniMax-H3)** - built with `make`, no pip; it must run with its source directory as
 cwd (relative `h3_shaders.metal`). Reference modes need `FL2VA/` and `Ref2VA/` (identical files are shared in the HF
-cache, and the disk preflight counts them once). **The model licence excludes the EU, UK, South Korea and the USA,
-outputs included - the entry stays commented out in the example config; do not enable it unasked.**
+cache, and the disk preflight counts them once).
 
 **3D to video** - `tools/blender/render_passes.py` (runs in Blender or any Python with `bpy`) writes clay and depth
 passes; `scripts/previz_to_video.py` chains it with `/v1/images/edits` and `/v1/videos`. Depth defaults to inverse

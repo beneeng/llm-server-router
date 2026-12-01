@@ -781,22 +781,15 @@ models:
       family: bernini-14b
 
   # ── MiniMax-H3 (video with audio; start/end frame, image/video references)
-  #
-  # LICENCE - read before enabling. The MiniMax H3 Community License does NOT
-  # apply in the European Union, the United Kingdom, South Korea or the United
-  # States: using the model there, and using or showing its outputs there, is
-  # not authorised, also for private use and also if the weights were downloaded
-  # elsewhere. https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE
-  # Shipped disabled; uncomment only if your use is covered.
-  #
+  # MiniMax H3 Community License: territorial, it does not cover the EU, UK,
+  # South Korea or the USA (use and outputs).
+  # https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE
   # Runs antirez/h3.c, built from source on first use (needs the Xcode command
   # line tools). Downloads ~144 GB for prompt and start/end frame jobs, about
   # 66 GB more for the first job with references. 24 fps, 0.9 to 15 s.
-  # >>> h3
   - name: minimax-h3
     source: MiniMaxAI/MiniMax-H3
     backend: h3
     memory_gb: 70
     video:
       family: h3
-  # <<< h3

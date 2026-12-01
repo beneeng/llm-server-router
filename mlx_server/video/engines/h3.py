@@ -3,7 +3,7 @@ references, with audio.
 
 LICENCE: the MiniMax H3 Community License excludes the European Union, the
 United Kingdom, South Korea and the United States; it covers neither use nor
-outputs there. For that reason the example config ships the model commented out.
+outputs there.
 
 The engine is built from source into its env. It runs from its source directory
 because it loads its Metal shaders relative to the working directory.

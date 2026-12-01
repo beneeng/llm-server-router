@@ -112,7 +112,7 @@ Details: [`docs/api/APISUMMARY.md`](docs/api/APISUMMARY.md); model entries: `con
 | Wan 2.2 A14B | start/end image, video-to-video, large LoRA ecosystem | ~42 GB per variant | Apache 2.0 |
 | Wan VACE 1.3B | depth/pose/canny control, references, masked edits | ~19 GB | Apache 2.0 |
 | Bernini-R 1.3B / 14B | editing a video by instruction | ~17 GB / ~29 GB | Apache 2.0 |
-| MiniMax-H3 (disabled) | start/end image, references, audio | ~144 GB (+66 GB) | **excludes EU, UK, South Korea, USA** |
+| MiniMax-H3 | start/end image, references, audio | ~144 GB (+66 GB) | **excludes EU, UK, South Korea, USA** |
 
 ```bash
 curl -X POST http://localhost:6300/v1/videos \

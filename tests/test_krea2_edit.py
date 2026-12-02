@@ -192,3 +192,26 @@ def test_ref_grid_centres_a_smaller_grid_on_the_canvas():
 def test_new_params_are_validated(kw):
     with pytest.raises(ValueError):
         edit.EditParams(**kw)
+
+
+# ── NAG parameters ───────────────────────────────────────────────────────────
+
+def test_nag_is_off_unless_phi_is_set():
+    assert not edit.EditParams().nag
+    p = edit.EditParams(nag_phi=4.0)
+    assert p.nag and (p.nag_tau, p.nag_alpha) == (2.5, 0.25)
+
+
+@pytest.mark.parametrize("kw", [{"nag_phi": 0}, {"nag_phi": -1}, {"nag_phi": float("nan")}, {"nag_phi": 1, "nag_tau": 0},
+                                {"nag_phi": 1, "nag_alpha": 1.5}, {"nag_phi": 1, "nag_alpha": -0.1}])
+def test_nag_params_are_validated(kw):
+    with pytest.raises(ValueError):
+        edit.EditParams(**kw)
+
+
+def test_target_rows_of_a_bias_are_what_the_negative_side_reads():
+    bias = edit.attention_bias(txt_len=1, src_len=[2], tgt_len=3, ref_boost=2.0)
+    rows = edit.target_bias_rows(bias, 1, [2])
+    assert rows.shape == (1, 1, 3, 6)
+    assert np.array_equal(rows[0, 0], bias[0, 0, 3:, :])
+    assert edit.target_bias_rows(None, 1, [2]) is None

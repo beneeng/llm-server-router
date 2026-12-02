@@ -26,6 +26,7 @@ from mflux.utils.image_util import ImageUtil
 from PIL import Image
 
 import _mflux_krea2_edit as edit
+from _mflux_krea2_nag import edit_forward_nag
 
 # mflux caches every prompt's embeddings for the model's lifetime, which grows without bound in a server.
 _PROMPT_CACHE_LIMIT = 16
@@ -121,9 +122,13 @@ class Krea2Unified(Krea2):
 
         grounder = self._get_grounder()
         embeds = grounder.encode(prompt, images, params.grounding_px)
+        if params.nag and guidance != 1.0:
+            raise ValueError("NAG replaces the negative branch of CFG: it needs guidance 1")
+        if params.nag and not negative_prompt:
+            raise ValueError("NAG needs a negative prompt")
         neg_embeds = None
-        if guidance != 1.0:
-            # The negative is grounded too: empty prompt, same images (as in training).
+        if guidance != 1.0 or params.nag:
+            # The negative is grounded too: empty prompt (NAG: the negative prompt), same images (as in training).
             neg_embeds = grounder.encode(negative_prompt or "", images, params.grounding_px)
         latents = Krea2LatentCreator.create_noise(seed, height, width)
 
@@ -131,6 +136,13 @@ class Krea2Unified(Krea2):
         neg_ids = neg_bias = None
         if neg_embeds is not None:
             neg_ids, neg_bias = self._layout(neg_embeds.shape[1], height, width, grids, params)
+            if params.nag:
+                # NAG only reads the target rows of the negative side's bias; its ids are the text's own.
+                n_src = [g.h * g.w for g in grids]
+                rows = edit.target_bias_rows(
+                    edit.attention_bias(neg_embeds.shape[1], n_src, (height // 16) * (width // 16),
+                                        params.ref_boost, params.ref_boost_a), neg_embeds.shape[1], n_src)
+                neg_bias = mx.array(rows) if rows is not None else None
         mx.eval(latents, embeds, *source, ids)
 
         sigmas = config.scheduler.sigmas
@@ -140,8 +152,12 @@ class Krea2Unified(Krea2):
         for t in config.time_steps:
             try:
                 ts = sigmas[t].reshape(1)
-                v = edit_forward(self.transformer, latents, ts, embeds, source, ids, bias)
-                if neg_embeds is not None:
+                if params.nag:
+                    v = edit_forward_nag(self.transformer, latents, ts, embeds, neg_embeds, source, ids, bias,
+                                         neg_bias, params.nag_phi, params.nag_tau, params.nag_alpha)
+                else:
+                    v = edit_forward(self.transformer, latents, ts, embeds, source, ids, bias)
+                if neg_embeds is not None and not params.nag:
                     v_neg = edit_forward(self.transformer, latents, ts, neg_embeds, source, neg_ids, neg_bias)
                     v = v_neg + guidance * (v - v_neg)
                 denoised = latents - sigmas[t] * v

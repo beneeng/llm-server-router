@@ -123,6 +123,58 @@ def check_two_references_with_their_own_grids():
     assert float(mx.max(mx.abs(flat - one))) > 1e-4, "the second reference changed nothing"
 
 
+def check_nag_formula_matches_a_numpy_reference():
+    import _mflux_krea2_nag as nag
+    rng = np.random.default_rng(3)
+    pos = rng.normal(size=(2, 5, 12)).astype(np.float32)
+    neg = rng.normal(size=(2, 5, 12)).astype(np.float32)
+    for phi, tau, alpha in [(4.0, 2.5, 0.25), (1.0, 1.0, 1.0), (10.0, 1.5, 0.5)]:
+        guided = pos + phi * (pos - neg)
+        ratio = np.abs(guided).sum(-1, keepdims=True) / np.abs(pos).sum(-1, keepdims=True)
+        want = alpha * guided * (np.minimum(ratio, tau) / ratio) + (1 - alpha) * pos
+        got = np.array(nag.nag_combine(mx.array(pos), mx.array(neg), phi, tau, alpha))
+        assert np.allclose(got, want, atol=1e-5), (phi, tau, alpha, float(np.abs(got - want).max()))
+    # The norm limit holds: a huge phi cannot make a token's L1 norm more than tau times the positive one.
+    big = np.array(nag.nag_combine(mx.array(pos), mx.array(neg), 1000.0, 2.0, 1.0))
+    assert (np.abs(big).sum(-1) <= 2.0 * np.abs(pos).sum(-1) * 1.0001).all()
+
+
+def _nag_inputs(neg_txt=TXT):
+    tr = tiny()
+    latents, source, context, t = inputs()
+    small = mx.random.normal((1, 16, H, W // 2), key=mx.random.key(7))
+    grids = [edit.RefGrid(4, 4), edit.RefGrid(4, 2, 0.0, 1.0)]
+    ids = mx.array(edit.sequence_ids(TXT, 4, 4, "aligned", refs=grids))
+    bias = edit.attention_bias(TXT, [16, 8], 16, 1.7, 3.5)
+    neg_rows = edit.target_bias_rows(edit.attention_bias(neg_txt, [16, 8], 16, 1.7, 3.5), neg_txt, [16, 8])
+    return tr, latents, t, context, [source, small], ids, mx.array(bias), mx.array(neg_rows)
+
+
+def check_nag_with_the_same_text_on_both_sides_is_the_plain_forward():
+    # z_neg == z_pos makes `guided` equal z_pos, so nothing changes: the positive side must match edit_forward.
+    import _mflux_krea2_nag as nag
+    tr, latents, t, context, sources, ids, bias, neg_rows = _nag_inputs()
+    plain = model.edit_forward(tr, latents, t, context, sources, ids, bias)
+    same = nag.edit_forward_nag(tr, latents, t, context, context, sources, ids, bias, neg_rows, 4.0, 2.5, 0.25)
+    mx.eval(plain, same)
+    assert same.shape == plain.shape
+    diff = float(mx.max(mx.abs(plain - same)))
+    assert diff < 1e-3, f"max diff {diff}"
+
+
+def check_nag_with_another_text_changes_the_output_and_alpha_zero_does_not():
+    import _mflux_krea2_nag as nag
+    tr, latents, t, context, sources, ids, bias, neg_rows = _nag_inputs(neg_txt=3)
+    other = mx.random.normal((1, 3, 2 * 8), key=mx.random.key(11))
+    plain = model.edit_forward(tr, latents, t, context, sources, ids, bias)
+    guided = nag.edit_forward_nag(tr, latents, t, context, other, sources, ids, bias, neg_rows, 4.0, 2.5, 0.25)
+    off = nag.edit_forward_nag(tr, latents, t, context, other, sources, ids, bias, neg_rows, 4.0, 2.5, 0.0)
+    mx.eval(plain, guided, off)
+    assert float(mx.max(mx.abs(guided - plain))) > 1e-4, "NAG changed nothing"
+    assert float(mx.max(mx.abs(off - plain))) < 1e-3, "alpha 0 must be the plain forward"
+    assert not bool(mx.any(mx.isnan(guided))), "NaN in the guided output"
+
+
 CHECKS = [v for k, v in sorted(globals().items()) if k.startswith("check_")]
 
 if __name__ == "__main__":

@@ -1681,6 +1681,30 @@ components:
             grid and is centred; `crop` centre-crops to the output's ratio.
             400 without an edit toggle.  With two images the output has the
             requested width x height.
+        nag_phi:
+          type: number
+          exclusiveMinimum: 0
+          nullable: true
+          description: >
+            krea2 edits: Normalized Attention Guidance, a negative prompt that
+            works at guidance 1.  The scale; setting it switches NAG on (4 is a
+            good start).  Uses `negative_prompt`, grounded with the same
+            images.  400 without a negative prompt, with `guidance_scale` other
+            than 1, or without an edit toggle.  Costs about 1.5x per step.
+        nag_tau:
+          type: number
+          exclusiveMinimum: 0
+          nullable: true
+          description: >
+            krea2 edits: NAG norm limit (default 2.5).  400 without `nag_phi`.
+        nag_alpha:
+          type: number
+          minimum: 0
+          maximum: 1
+          nullable: true
+          description: >
+            krea2 edits: NAG blend with the plain attention (default 0.25, 0 =
+            off).  400 without `nag_phi`.
       required:
         - model
         - prompt

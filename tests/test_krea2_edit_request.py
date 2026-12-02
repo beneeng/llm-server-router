@@ -189,3 +189,38 @@ def test_a_fit_mode_without_an_edit_is_400():
 def test_a_bad_fit_mode_is_400():
     r, model = _two({"fit_mode": "stretch"})
     assert r.status_code == 400 and "fit_mode" in r.text and not model.calls
+
+
+# ── NAG ──────────────────────────────────────────────────────────────────────
+
+def test_nag_reaches_the_model_with_its_defaults():
+    r, model = _edit({"toggles": {"idt": True}, "nag_phi": 4.0, "negative_prompt": "gray plastic", "guidance_scale": 1})
+    assert r.status_code == 200
+    p = model.calls[0]["edit_params"]
+    assert (p.nag_phi, p.nag_tau, p.nag_alpha) == (4.0, 2.5, 0.25)
+    assert model.calls[0]["negative_prompt"] == "gray plastic"
+
+
+def test_nag_settings_are_passed_on():
+    r, model = _edit({"toggles": {"idt": True}, "nag_phi": 3, "nag_tau": 2, "nag_alpha": 0.5, "negative_prompt": "x"})
+    assert r.status_code == 200
+    p = model.calls[0]["edit_params"]
+    assert (p.nag_phi, p.nag_tau, p.nag_alpha) == (3, 2, 0.5)
+
+
+@pytest.mark.parametrize("extra,word", [
+    ({"nag_phi": 4}, "negative_prompt"),                                           # nothing to guide away from
+    ({"nag_phi": 4, "negative_prompt": "x", "guidance_scale": 3}, "guidance_scale 1"),
+    ({"nag_tau": 2}, "need nag_phi"),
+    ({"nag_alpha": 0.2}, "need nag_phi"),
+    ({"nag_phi": 4, "negative_prompt": "x", "nag_alpha": 2}, "nag_alpha"),
+    ({"nag_phi": 0, "negative_prompt": "x"}, "nag_phi"),
+])
+def test_bad_nag_requests_are_400(extra, word):
+    r, model = _edit({"toggles": {"idt": True}, **extra})
+    assert r.status_code == 400 and word in r.text and not model.calls
+
+
+def test_nag_without_an_edit_is_400():
+    r = _client(FakeModel()).post("/v1/images/generations", json={"prompt": "p", "nag_phi": 4, "negative_prompt": "x"})
+    assert r.status_code == 400 and "nag_phi" in r.text

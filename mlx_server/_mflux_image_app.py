@@ -106,6 +106,11 @@ class ImageGenRequest(BaseModel):
     ref_position_a: Optional[str] = None
     # "fit" (default) or "crop": how a reference of another aspect ratio is fitted to the output.
     fit_mode: Optional[str] = None
+    # NAG, a negative prompt for edits at guidance 1: nag_phi (the scale) switches it on, the other two
+    # tune it (defaults 2.5 and 0.25). Uses `negative_prompt`.
+    nag_phi: Optional[float] = None
+    nag_tau: Optional[float] = None
+    nag_alpha: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -297,8 +302,8 @@ class _Job:
     @staticmethod
     def _edit_params(spec: FamilySpec, req: ImageGenRequest, selection: Any, registry: Any) -> Any:
         """EditParams when an edit toggle is on (None otherwise); rejects every inconsistent combination."""
-        given = [f for f in ("ref_boost", "grounding_px", "ref_position", "ref_boost_a", "ref_position_a", "fit_mode")
-                 if getattr(req, f) is not None]
+        given = [f for f in ("ref_boost", "grounding_px", "ref_position", "ref_boost_a", "ref_position_a", "fit_mode",
+                             "nag_phi", "nag_tau", "nag_alpha") if getattr(req, f) is not None]
         if not spec.in_context_edit:
             if given:
                 raise BadRequest(f"{spec.label} does not accept: {', '.join(given)}")
@@ -318,6 +323,13 @@ class _Job:
             two_only = [f for f in ("ref_boost_a", "ref_position_a") if getattr(req, f) is not None]
             if two_only:
                 raise BadRequest(f"{', '.join(two_only)} need two reference images")
+        if req.nag_phi is None and (req.nag_tau is not None or req.nag_alpha is not None):
+            raise BadRequest("nag_tau and nag_alpha need nag_phi (it switches NAG on)")
+        if req.nag_phi is not None:
+            if not req.negative_prompt:
+                raise BadRequest("nag_phi needs a negative_prompt (NAG is the negative prompt at guidance 1)")
+            if req.guidance_scale is not None and req.guidance_scale != 1:
+                raise BadRequest("nag_phi needs guidance_scale 1 (NAG replaces the negative branch of CFG)")
         try:
             return EditParams(
                 ref_boost=req.ref_boost if req.ref_boost is not None else selection.edit.ref_boost,
@@ -325,7 +337,9 @@ class _Job:
                 ref_position=req.ref_position or "aligned",
                 ref_boost_a=req.ref_boost_a if req.ref_boost_a is not None else 1.0,
                 ref_position_a=req.ref_position_a or "aligned",
-                fit_mode=req.fit_mode or "fit")
+                fit_mode=req.fit_mode or "fit",
+                nag_phi=req.nag_phi,
+                **{k: v for k, v in (("nag_tau", req.nag_tau), ("nag_alpha", req.nag_alpha)) if v is not None})
         except ValueError as e:
             raise BadRequest(str(e)) from e
 

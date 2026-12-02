@@ -78,6 +78,11 @@ class EditParams:
     ref_boost_a: float = 1.0
     ref_position_a: str = "aligned"
     fit_mode: str = "fit"
+    # NAG, a negative prompt without CFG (see _mflux_krea2_nag.py): `nag_phi` is its scale and switches it on
+    # (None = off), `nag_tau` the norm limit, `nag_alpha` the blend with the plain attention.
+    nag_phi: float | None = None
+    nag_tau: float = 2.5
+    nag_alpha: float = 0.25
 
     def __post_init__(self):
         for name in ("ref_boost", "ref_boost_a"):
@@ -91,6 +96,16 @@ class EditParams:
                 raise ValueError(f"{name} must be one of {', '.join(REF_POSITIONS)}")
         if self.fit_mode not in FIT_MODES:
             raise ValueError(f"fit_mode must be one of {', '.join(FIT_MODES)}")
+        if self.nag_phi is not None and not (self.nag_phi > 0 and math.isfinite(self.nag_phi)):
+            raise ValueError("nag_phi must be a positive number")
+        if not (self.nag_tau > 0 and math.isfinite(self.nag_tau)):
+            raise ValueError("nag_tau must be a positive number")
+        if not 0 <= self.nag_alpha <= 1:
+            raise ValueError("nag_alpha must be between 0 and 1")
+
+    @property
+    def nag(self) -> bool:
+        return self.nag_phi is not None
 
 
 # ── geometry ─────────────────────────────────────────────────────────────────
@@ -205,6 +220,14 @@ def sequence_ids(txt_len: int, h: int, w: int, ref_position: str, *, refs: Seque
     positions = [ref_position_a] * (len(refs) - 1) + [ref_position]
     text = np.zeros((txt_len, 3), dtype=np.float32)
     return np.concatenate([text, *reference_ids(refs, w, positions), image_ids(0, h, w)], axis=0)
+
+
+def target_bias_rows(bias: np.ndarray | None, txt_len: int, src_len: int | Sequence[int]) -> np.ndarray | None:
+    """The target rows of an attention bias (the rows NAG's negative side needs), or None."""
+    if bias is None:
+        return None
+    start = txt_len + (src_len if isinstance(src_len, int) else sum(src_len))
+    return bias[:, :, start:, :]
 
 
 def attention_bias(txt_len: int, src_len: int | Sequence[int], tgt_len: int, ref_boost: float,

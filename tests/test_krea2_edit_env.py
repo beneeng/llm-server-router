@@ -24,6 +24,8 @@ CHECKS = [
     "masked_source_equals_plain_forward", "source_changes_the_output",
     "boost_and_position_change_the_output", "wrong_ids_length_is_rejected",
     "odd_latent_size_is_padded_and_cropped", "two_references_with_their_own_grids",
+    "nag_formula_matches_a_numpy_reference", "nag_with_the_same_text_on_both_sides_is_the_plain_forward",
+    "nag_with_another_text_changes_the_output_and_alpha_zero_does_not",
 ]
 
 

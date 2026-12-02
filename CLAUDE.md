@@ -434,6 +434,14 @@ pack `lbouaraba/comfyui-krea2edit` v2.0.0:
   With guidance != 1 the negative is grounded too (empty prompt, same image). `Grounder` is checked against transformers
   (`MLX_KREA2_REAL=1`, mean cosine to a float32 reference 0.993 vs 0.997 for transformers' own bf16; the image tokens drift
   with depth in both, that is bf16 noise).
+- NAG (`_mflux_krea2_nag.py`, port of `iljung1106/ComfyUI-Krea2-NAG`'s `krea2_edit_nag_forward`; paper arXiv 2505.21179): a
+  negative prompt at guidance 1. Per block one shared image state against two text streams; the negative text is its own
+  stream (grounded with the same images), only the target tokens' attention output is guided, on the raw output before gate
+  and `wo`: `guided = z + phi (z - z_neg)`, rescaled so its L1 norm is at most `tau` times that of `z`, blended with `alpha`.
+  The negative side's queries are the negative text and the target rows only. Verified on a tiny random model against the
+  formulas (numpy) and by the invariant that the same text on both sides equals the plain forward
+  (`tests/fixtures/krea2_edit/probe.py`); not compared with the ComfyUI output. Request: `nag_phi` (on switch), `nag_tau`,
+  `nag_alpha`, needs `negative_prompt` and guidance 1.
 - krea2 has **no img2img any more**: an image without an edit toggle, an edit toggle without an image and `image_strength`
   are 400s; `generate_image(edit_params=...)` is the only image path (`Krea2Unified`).
 - One LoRA per task. `group` + `scale_shared` on a toggle: when several of a group are on together each runs at its

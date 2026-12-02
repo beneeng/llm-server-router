@@ -229,6 +229,10 @@ curl -X POST http://localhost:6300/v1/images/edits \
   frame i. `ref_boost` / `ref_position` belong to the **last** image, `ref_boost_a` (default 1) / `ref_position_a` to
   the first (the order of comfyui-krea2edit: scene first, subject second). Both go through Qwen3-VL in image order.
   `ref_boost_a` and `ref_position_a` are 400 with one image.
+- **NAG** (a negative prompt for edits, which run at guidance 1): `nag_phi` (>0, the scale; switches it on, try 4),
+  `nag_tau` (norm limit, default 2.5), `nag_alpha` (blend with the plain attention, 0..1, default 0.25). It uses
+  `negative_prompt` (grounded with the same images) and needs `guidance_scale` 1; 400 without a negative prompt, with
+  another guidance, or `nag_tau` / `nag_alpha` without `nag_phi`. About 1.5x the time per step.
 - The output has the reference's size, rounded down to a multiple of 16 (not larger than ~2.1 MP, at least 16x16).
   With two images the output has the requested `width` x `height` (or the first image's size without them).
 - 400: an image without an edit toggle, an edit toggle without an image, more than two images, `image_strength`,

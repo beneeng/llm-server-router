@@ -1681,6 +1681,15 @@ components:
             grid and is centred; `crop` centre-crops to the output's ratio.
             400 without an edit toggle.  With two images the output has the
             requested width x height.
+        output_size:
+          type: string
+          enum: [reference, request]
+          nullable: true
+          description: >
+            krea2 edits: the output size.  `reference` (default) renders an
+            edit with one image at that image's size; `request` renders at
+            the request's `width` x `height` (needs both; two images always
+            do).  400 without an edit toggle.
         nag_phi:
           type: number
           exclusiveMinimum: 0

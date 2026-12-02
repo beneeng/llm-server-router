@@ -168,6 +168,32 @@ def test_two_reference_settings_reach_the_model():
     assert (p.ref_boost, p.ref_boost_a, p.ref_position_a, p.fit_mode) == (1.7, 3.5, "beside", "crop")
 
 
+def _one(body, model=None):
+    model = model or FakeModel()
+    body = {"prompt": "p", "toggles": {"idt": True}, "images": [_png_b64(100, 70)], **body}
+    return _client(model).post("/v1/images/edits", json=body), model
+
+
+def test_one_reference_renders_at_its_own_size_by_default():
+    r, model = _one({"width": 1024, "height": 576})
+    assert r.status_code == 200
+    assert (model.calls[0]["width"], model.calls[0]["height"]) == (96, 64)
+
+
+def test_one_reference_renders_at_the_requested_size_with_output_size_request():
+    r, model = _one({"width": 1024, "height": 576, "output_size": "request"})
+    assert r.status_code == 200
+    assert (model.calls[0]["width"], model.calls[0]["height"]) == (1024, 576)
+    assert "output_size" not in model.calls[0]
+
+
+@pytest.mark.parametrize("body,fragment", [({"output_size": "wide"}, "output_size must be"),
+                                           ({"output_size": "request"}, "needs width and height")])
+def test_bad_output_size_is_400(body, fragment):
+    r, model = _one(body)
+    assert r.status_code == 400 and fragment in r.json()["error"]["message"] and not model.calls
+
+
 def test_three_references_are_400():
     model = FakeModel()
     body = {"prompt": "p", "toggles": {"idt": True}, "images": [_png_b64(64, 64)] * 3}

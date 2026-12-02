@@ -15,7 +15,8 @@ Request handling rules:
     passed to mflux; everything else uses the model class's own defaults.
   - An edit renders at the reference image's size (the router merges generation
     defaults such as 1024x1024 into every body, so width/height cannot tell a
-    caller's wish from a config default). mflux snaps sizes to its own grid.
+    caller's wish from a config default), unless `output_size: "request"` says the
+    width/height are meant. mflux snaps sizes to its own grid.
   - A multi-reference family (`max_reference_images`) gets `image_paths` and no
     size on an edit: mflux derives it from the first reference.
   - Fields the family does not accept, and editing on a txt2img-only family,
@@ -106,6 +107,9 @@ class ImageGenRequest(BaseModel):
     ref_position_a: Optional[str] = None
     # "fit" (default) or "crop": how a reference of another aspect ratio is fitted to the output.
     fit_mode: Optional[str] = None
+    # "reference" (default): an edit with one image renders at that image's size. "request": at width x height
+    # (several images always do), so a character reference can become a wide sheet or a square portrait.
+    output_size: Optional[str] = None
     # NAG, a negative prompt for edits at guidance 1: nag_phi (the scale) switches it on, the other two
     # tune it (defaults 2.5 and 0.25). Uses `negative_prompt`.
     nag_phi: Optional[float] = None
@@ -259,7 +263,7 @@ class _Job:
             from _mflux_krea2_edit import target_size
             try:
                 dims = None
-                if len(paths) > 1:  # several references: the output size is the requested one
+                if len(paths) > 1 or req.output_size == "request":  # several references, or asked for: the requested size
                     dims = (req.width, req.height) if req.width and req.height else _parse_size(req.size)
                 if dims is None:
                     with Image.open(paths[0]) as im:
@@ -303,7 +307,7 @@ class _Job:
     def _edit_params(spec: FamilySpec, req: ImageGenRequest, selection: Any, registry: Any) -> Any:
         """EditParams when an edit toggle is on (None otherwise); rejects every inconsistent combination."""
         given = [f for f in ("ref_boost", "grounding_px", "ref_position", "ref_boost_a", "ref_position_a", "fit_mode",
-                             "nag_phi", "nag_tau", "nag_alpha") if getattr(req, f) is not None]
+                             "output_size", "nag_phi", "nag_tau", "nag_alpha") if getattr(req, f) is not None]
         if not spec.in_context_edit:
             if given:
                 raise BadRequest(f"{spec.label} does not accept: {', '.join(given)}")
@@ -319,6 +323,10 @@ class _Job:
         if not req.images:
             raise BadRequest("edit toggles need a reference image in `images`")
         from _mflux_krea2_edit import EditParams
+        if req.output_size not in (None, "reference", "request"):
+            raise BadRequest("output_size must be 'reference' or 'request'")
+        if req.output_size == "request" and not (req.width and req.height):
+            raise BadRequest("output_size 'request' needs width and height")
         if len(req.images) < 2:
             two_only = [f for f in ("ref_boost_a", "ref_position_a") if getattr(req, f) is not None]
             if two_only:

@@ -225,6 +225,8 @@ curl -X POST http://localhost:6300/v1/images/edits \
   from the toggle, the larger one if several), `grounding_px` (0 = native; lower follows the prompt, higher keeps the
   likeness), `ref_position` (`aligned` default | `beside`, frees the layout), `fit_mode` (`fit` default | `crop`:
   how a reference of another aspect ratio meets the output; `fit` keeps its ratio and centres it, `crop` centre-crops).
+  `output_size` (`reference` default | `request`): with one image the edit renders at that image's size; `request` uses
+  `width` x `height` (needs both; two images always use them).
 - **Two reference images** (`images` with 2 entries; at most 2): `[text | image 1 | image 2 | target]`, image i at RoPE
   frame i. `ref_boost` / `ref_position` belong to the **last** image, `ref_boost_a` (default 1) / `ref_position_a` to
   the first (the order of comfyui-krea2edit: scene first, subject second). Both go through Qwen3-VL in image order.

@@ -426,7 +426,7 @@ pack `lbouaraba/comfyui-krea2edit` v2.0.0:
   ratio it fills the canvas, otherwise the image keeps its ratio, lands on the 16 px grid and is centred, `RefGrid`).
 - Two references (`MAX_REFERENCES`): `[text | ref1 | ref2 | target]` at frames 1 and 2, each on its own grid; `ref_boost` and
   `ref_position` belong to the last, `ref_boost_a` and `ref_position_a` to the first (upstream convention, scene first,
-  subject second). The grounding template has one vision block per image, in order. One image: output = its size; two:
+  subject second). The grounding template has one vision block per image, in order. One image: output = its size (the requested width x height with `output_size: request`); two:
   the requested width x height. Not measured: how well the Identity LoRA does with two references.
 - Grounding: prompt plus source image through Qwen3-VL (template in `_mflux_krea2_edit.TEMPLATE`, image area-downscaled to
   `grounding_px`), the 12 usual taps, template prefix stripped, so the image tokens stay in the conditioning. The vision tower

@@ -1635,6 +1635,9 @@ components:
         trigger:
           type: string
           description: Appended to the prompt while the slider is active
+        label:
+          type: string
+          description: Short display name for UIs
         description:
           type: string
       required:
@@ -1655,6 +1658,9 @@ components:
         trigger:
           type: string
           description: Appended to the prompt while the toggle is on
+        label:
+          type: string
+          description: Short display name for UIs
         description:
           type: string
       required:

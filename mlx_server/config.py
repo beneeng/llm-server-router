@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +17,10 @@ if TYPE_CHECKING:
     from .backends import Backend
 
 CONFIG_PATH = Path(os.environ.get("MLX_CONFIG", "~/.config/mlx/models.yaml")).expanduser()
-_SLIDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Overlays given to the last `mlx start`; read by the router and the other commands.
+OVERLAY_STATE = Path("~/.local/share/mlx/overlays.json").expanduser()
+_OVERLAY_KEYS = frozenset({"server", "sliders", "toggles", "models"})
+_SLIDER_ID =re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class ModelDefaults(BaseModel):
@@ -48,6 +53,8 @@ class _AdapterFile(BaseModel):
     path: str
     # Phrase appended to the prompt while the adapter is active.
     trigger: str | None = None
+    # Short name clients show next to the control; the file names are meaningless.
+    label: str | None = None
     description: str | None = None
 
     @field_validator("path")
@@ -61,7 +68,7 @@ class _AdapterFile(BaseModel):
             raise ValueError(f"must be an absolute path (or ~/...) to a .safetensors file, got {v!r}")
         return path
 
-    @field_validator("trigger")
+    @field_validator("trigger", "label")
     @classmethod
     def _non_blank(cls, v: str | None) -> str | None:
         if v is not None and not v.strip():
@@ -342,18 +349,115 @@ def parse_listen_address(address: str) -> tuple[str, int | None]:
     return address, None
 
 
-def load_config(path: Path = CONFIG_PATH) -> ServerConfig:
+class OverlayError(ValueError):
+    """A config overlay is missing, malformed or produces an invalid config."""
+
+
+def _read_overlay(path: Path) -> dict[str, Any]:
+    """Read one overlay file and check its shape; every problem names the file."""
+    if not path.is_file():
+        raise OverlayError(f"Config overlay not found: {path}")
+    try:
+        raw = yaml.safe_load(path.read_text())
+    except yaml.YAMLError as exc:
+        raise OverlayError(f"Config overlay {path} is not valid YAML: {exc}") from exc
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise OverlayError(f"Config overlay {path}: top level must be a mapping, got {type(raw).__name__}")
+    unknown = sorted(set(raw) - _OVERLAY_KEYS)
+    if unknown:
+        raise OverlayError(
+            f"Config overlay {path}: unknown top-level key(s) {unknown}. Allowed: {sorted(_OVERLAY_KEYS)}"
+        )
+    for key in ("server", "sliders", "toggles"):
+        if raw.get(key) is not None and not isinstance(raw[key], dict):
+            raise OverlayError(f"Config overlay {path}: `{key}` must be a mapping")
+    models = raw.get("models")
+    if models is not None and not isinstance(models, list):
+        raise OverlayError(f"Config overlay {path}: `models` must be a list")
+    seen: set[str] = set()
+    for entry in models or []:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not name:
+            raise OverlayError(f"Config overlay {path}: every model needs a `name`, got {entry!r}")
+        if name in seen:
+            raise OverlayError(f"Config overlay {path}: model {name!r} is defined twice")
+        seen.add(name)
+    return raw
+
+
+def merge_overlays(base: dict[str, Any], overlays: Sequence[Path]) -> dict[str, Any]:
+    """Apply overlay files over the raw base config, in order; later ones win.
+
+    `server` is merged key by key. A slider, toggle or model with the same id/name
+    as an existing one replaces it completely (a model keeps its list position so
+    the auto-assigned ports of the others do not move); new ones are appended.
+    """
+    merged: dict[str, Any] = {
+        "server": dict(base.get("server") or {}),
+        "sliders": dict(base.get("sliders") or {}),
+        "toggles": dict(base.get("toggles") or {}),
+        "models": list(base.get("models") or []),
+    }
+    for path in overlays:
+        raw = _read_overlay(path)
+        merged["server"].update(raw.get("server") or {})
+        merged["sliders"].update(raw.get("sliders") or {})
+        merged["toggles"].update(raw.get("toggles") or {})
+        index = {m["name"]: i for i, m in enumerate(merged["models"])}
+        for entry in raw.get("models") or []:
+            if entry["name"] in index:
+                merged["models"][index[entry["name"]]] = entry
+            else:
+                index[entry["name"]] = len(merged["models"])
+                merged["models"].append(entry)
+    return merged
+
+
+def saved_overlays() -> list[Path]:
+    """Overlays the last `mlx start` was given (empty if none)."""
+    try:
+        return [Path(p) for p in json.loads(OVERLAY_STATE.read_text())]
+    except FileNotFoundError:
+        return []
+
+
+def save_overlays(paths: Sequence[Path]) -> None:
+    """Remember the overlays so the router and the other commands load the same config."""
+    OVERLAY_STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OVERLAY_STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps([str(p) for p in paths]))
+    os.replace(tmp, OVERLAY_STATE)
+
+
+def clear_overlays() -> None:
+    OVERLAY_STATE.unlink(missing_ok=True)
+
+
+def load_config(path: Path = CONFIG_PATH, overlays: Sequence[Path] | None = None) -> ServerConfig:
+    """Load the base config and apply overlays over it.
+
+    `overlays=None` uses the ones remembered by the last `mlx start`, but only for
+    the default config path; an explicit list (even empty) is used as given.
+    """
     if not path.exists():
         raise FileNotFoundError(
             f"Config not found at {path}. "
             "Run: mkdir -p ~/.config/mlx && cp config/models.example.yaml ~/.config/mlx/models.yaml"
         )
-    raw = yaml.safe_load(path.read_text())
-    server_raw = raw.get("server", {})
-    models_raw = raw.get("models", [])
-    return ServerConfig(
-        **server_raw,
-        sliders=raw.get("sliders") or {},
-        toggles=raw.get("toggles") or {},
-        models=[ModelConfig(**m) for m in models_raw],
-    )
+    if overlays is None:
+        overlays = saved_overlays() if path == CONFIG_PATH else []
+    raw = merge_overlays(yaml.safe_load(path.read_text()) or {}, overlays)
+    try:
+        return ServerConfig(
+            **raw["server"],
+            sliders=raw["sliders"],
+            toggles=raw["toggles"],
+            models=[ModelConfig(**m) for m in raw["models"]],
+        )
+    except ValueError as exc:
+        if not overlays:
+            raise
+        listed = ", ".join(str(p) for p in overlays)
+        raise OverlayError(f"Invalid config (base {path} + overlays {listed}): {exc}") from exc

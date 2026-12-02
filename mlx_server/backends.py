@@ -402,7 +402,7 @@ class SliderImageBackend(Backend):
     def extra_flags(self, model: "ModelConfig") -> list[str]:
         if not model.sliders and not model.toggles:
             return []
-        specs = [{"id": i, **d.model_dump(exclude_none=True, exclude={"description"})}
+        specs = [{"id": i, **d.model_dump(exclude_none=True, exclude={"description", "label"})}
                  for i, d in [*model.slider_defs(), *model.toggle_defs()]]
         return ["--sliders", json.dumps(specs)]
 

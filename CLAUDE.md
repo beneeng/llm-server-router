@@ -396,7 +396,7 @@ wrapper imports `from mflux import Flux1`, which fails since 0.18 already; no co
 **Slider and toggle LoRAs (`_mflux_sliders.py`; krea2, mflux2, mflux-ideogram)** - registry `sliders:` at the top of
 models.yaml, per-model `sliders: [ids]`, request field `sliders: {id: scale}`. A toggle is the same with a fixed strength:
 registry `toggles:` (`scale`, default 1), per-model `toggles: [ids]`, request field `toggles: {id: bool}`; for the bank it
-is a slider at `scale` (`Slider.scale` is set), ids are unique across both registries because files are cached per id.
+is a slider at `scale` (`Slider.scale` is set), ids are unique across both registries because files are cached per id. Both take an optional `label` (short UI name, returned by `/v1/models`, never sent to the wrapper).
 The wrapper gets the definitions of both as one `--sliders <json>` list (requests name ids, never paths). Layers are read once per model process and put on the transformer only while a request
 uses them, as `FusedLoRALinear(base, static adapters + sliders)`; without active sliders the model is untouched.
 - Never go through `LoRALoader.load_and_apply_lora` here: it bakes by default (irreversible, strength frozen) and only

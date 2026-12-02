@@ -106,8 +106,8 @@ SSE events (each line: `data: <json>\n\n`):
 ### Slider and toggle LoRAs (mflux2, mflux-ideogram, krea2)
 
 ```bash
-curl -s http://localhost:6300/v1/models   # entries with "sliders": [{id, min, max, trigger?, description?}]
-                                          # and "toggles": [{id, scale, trigger?, description?}]
+curl -s http://localhost:6300/v1/models   # entries with "sliders": [{id, min, max, trigger?, label?, description?}]
+                                          # and "toggles": [{id, scale, trigger?, label?, description?}]
 
 curl -X POST http://localhost:6300/v1/images/generations \
   -H "Content-Type: application/json" \
@@ -134,6 +134,7 @@ sliders:                       # registry
     min: -2
     max: 2
     trigger: xTriggerWord      # optional
+    label: Detail              # optional, short name for UIs
     description: Level of detail   # optional
 models:
   - name: krea2-turbo
@@ -145,6 +146,7 @@ toggles:                       # registry; ids are unique across sliders and tog
     path: ~/.local/share/mlx/loras/film_grain.safetensors
     scale: 0.8                 # strength while on (default 1, not 0)
     trigger: xFilmGrain        # optional
+    label: Film grain          # optional, short name for UIs
     description: Film grain    # optional
 ```
 

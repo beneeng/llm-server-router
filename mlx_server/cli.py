@@ -2,7 +2,8 @@
 mlx — personal MLX LLM server CLI
 
 Commands:
-  mlx start    [--model NAME]   start all models (or one) + router
+  mlx start    [--model NAME] [--config-overlay FILE]...
+                                start all models (or one) + router; overlays layer over models.yaml
   mlx stop     [--model NAME]   stop all (or one); stops router first on full stop
   mlx status                    show table of all processes
   mlx logs     [MODEL]          tail the log for a model (default: router)
@@ -23,13 +24,21 @@ from rich.console import Console
 from rich.table import Table
 
 from .backends import BACKENDS
-from .config import load_config, parse_listen_address
+from .config import (
+    OverlayError,
+    clear_overlays,
+    load_config,
+    parse_listen_address,
+    save_overlays,
+)
 from .video import service as video_service
 from .video.reservations import job_reservations
 from .video.retention import sweep as sweep_videos
 from .manager import (
     ROUTER_NAME,
     ProcessStatus,
+    _is_alive,
+    _load_pids,
     env_lock,
     provision_env,
     start_model,
@@ -80,9 +89,27 @@ def start(
         help="Bind to host[:port], e.g. 0.0.0.0 or 127.0.0.1:6300"),
     force: bool = typer.Option(False, "--force",
         help="Start model servers even though a video job holds memory"),
+    config_overlay: list[Path] = typer.Option([], "--config-overlay",
+        help="YAML file layered over models.yaml; repeatable, later ones win. A slider, toggle "
+             "or model with the same id/name is replaced completely. Remembered until a full "
+             "`mlx stop`."),
 ) -> None:
     """Start model servers and the router."""
-    cfg = load_config()
+    overlays = [p.expanduser().resolve() for p in config_overlay]
+    try:
+        cfg = load_config(overlays=overlays or None)
+    except OverlayError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    if overlays:
+        pid = _load_pids().get(ROUTER_NAME)
+        if pid and _is_alive(pid):
+            console.print(
+                "[red]The router is running and reads its config only at startup. "
+                "Run `mlx stop` first, then start with --config-overlay.[/red]"
+            )
+            raise typer.Exit(1)
+        save_overlays(overlays)
     if listen:
         host, port = parse_listen_address(listen)
         cfg.host = host
@@ -149,7 +176,12 @@ def stop(
     router: bool = typer.Option(False, "--router", help="Stop only the router"),
 ) -> None:
     """Stop model servers and the router."""
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except OverlayError as exc:
+        # A remembered overlay vanished or broke: stop everything the base config knows.
+        console.print(f"[yellow]{exc}\n  stopping with the base config only[/yellow]")
+        cfg = load_config(overlays=[])
 
     if router:
         if stop_process(ROUTER_NAME):
@@ -166,6 +198,7 @@ def stop(
         for m in cfg.models:
             if stop_process(m.name):
                 console.print(f"  stopped [cyan]{m.name}[/cyan]")
+        clear_overlays()
     else:
         target = cfg.model_by_name(model)
         if target is None:

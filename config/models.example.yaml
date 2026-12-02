@@ -31,7 +31,7 @@ server:
 #   {"model": "krea2", "prompt": "...", "toggles": {"film-grain": true}}
 # A model lists the ids it offers in its own `sliders: [detail, ...]` and
 # `toggles: [film-grain, ...]`; ids are unique across both blocks. 0 / false / left
-# out = not applied. `trigger` is appended to the prompt while the LoRA is
+# out = not applied. `label` is the short name UIs show. `trigger` is appended to the prompt while the LoRA is
 # active. min/max: the range the file was made for (see its model card).
 # Only local .safetensors files; loaded on first use and cached until the model
 # restarts. After editing this block restart the router (mlx stop && mlx start).
@@ -40,6 +40,7 @@ server:
 #     path: ~/.local/share/mlx/loras/detail_slider.safetensors
 #     min: -2
 #     max: 2
+#     label: Detail
 #     description: Level of detail
 #   realism:
 #     path: ~/.local/share/mlx/loras/realism_slider.safetensors
@@ -51,6 +52,7 @@ server:
 #     path: ~/.local/share/mlx/loras/film_grain.safetensors
 #     scale: 0.8
 #     trigger: xFilmGrain
+#     label: Film grain
 #     description: Film grain
 
 

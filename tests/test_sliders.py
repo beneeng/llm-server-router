@@ -73,6 +73,13 @@ def test_registry_requires_a_range():
         SliderDef(path="/loras/a.safetensors")
 
 
+def test_label_is_stripped_and_not_blank():
+    assert SliderDef(**_def(label=" Detail ")).label == "Detail"
+    assert ToggleDef(**_toggle(label=" Grain ")).label == "Grain"
+    with pytest.raises(ValueError):
+        SliderDef(**_def(label="  "))
+
+
 def test_trigger_is_stripped():
     assert SliderDef(**_def(trigger=" abc ")).trigger == "abc"
 
@@ -277,8 +284,8 @@ class _Memory:
 @pytest.fixture
 def routed(monkeypatch):
     cfg = ServerConfig(
-        sliders={"detail": _def(trigger="tok", description="Detail"), "other": _def()},
-        toggles={"grain": _toggle(scale=0.8, trigger="tk", description="Grain")},
+        sliders={"detail": _def(trigger="tok", label="Det", description="Detail"), "other": _def()},
+        toggles={"grain": _toggle(scale=0.8, trigger="tk", label="Gr", description="Grain")},
         models=[
             ModelConfig(name="with", source="krea-2", backend="krea2", sliders=["detail"]),
             ModelConfig(name="toggled", source="krea-2", backend="krea2", toggles=["grain"]),
@@ -338,7 +345,7 @@ def test_models_list_describes_sliders_without_paths(routed):
     r = client.get("/v1/models")
     by_id = {m["id"]: m for m in r.json()["data"]}
     assert by_id["with"]["sliders"] == [
-        {"id": "detail", "min": -2.0, "max": 2.0, "trigger": "tok", "description": "Detail"}]
+        {"id": "detail", "min": -2.0, "max": 2.0, "trigger": "tok", "label": "Det", "description": "Detail"}]
     assert "sliders" not in by_id["without"] and "sliders" not in by_id["llm"]
     assert "/loras/" not in r.text
 
@@ -376,7 +383,7 @@ def test_router_forwards_toggles_untouched(routed):
 def test_models_list_describes_toggles_without_paths(routed):
     client, _, _ = routed
     by_id = {m["id"]: m for m in client.get("/v1/models").json()["data"]}
-    assert by_id["toggled"]["toggles"] == [{"id": "grain", "scale": 0.8, "trigger": "tk", "description": "Grain"}]
+    assert by_id["toggled"]["toggles"] == [{"id": "grain", "scale": 0.8, "trigger": "tk", "label": "Gr", "description": "Grain"}]
     assert "sliders" not in by_id["toggled"] and "toggles" not in by_id["with"]
     assert "/loras/" not in client.get("/v1/models").text
 

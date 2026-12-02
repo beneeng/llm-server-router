@@ -23,7 +23,7 @@ _PROBE = _ROOT / "tests" / "fixtures" / "krea2_edit" / "probe.py"
 CHECKS = [
     "masked_source_equals_plain_forward", "source_changes_the_output",
     "boost_and_position_change_the_output", "wrong_ids_length_is_rejected",
-    "odd_latent_size_is_padded_and_cropped",
+    "odd_latent_size_is_padded_and_cropped", "two_references_with_their_own_grids",
 ]
 
 

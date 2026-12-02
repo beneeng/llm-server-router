@@ -101,6 +101,11 @@ class ImageGenRequest(BaseModel):
     ref_boost: Optional[float] = None
     grounding_px: Optional[int] = None
     ref_position: Optional[str] = None
+    # With two reference images: ref_boost / ref_position are the last one's (the subject), these the first's.
+    ref_boost_a: Optional[float] = None
+    ref_position_a: Optional[str] = None
+    # "fit" (default) or "crop": how a reference of another aspect ratio is fitted to the output.
+    fit_mode: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -119,7 +124,9 @@ class FamilySpec:
     # Set for families that take slider LoRAs (their backend has supports_sliders).
     slider_family: SliderFamily | None = None
     # An edit is an in-context edit driven by an edit toggle (no img2img, no image_strength); the
-    # model's generate_image then takes `edit_params`.
+    # model's generate_image then takes `edit_params`. `max_reference_images` is then how many images an
+    # edit takes: `image_path` is one path (the output has the image's size) or a list (the output has the
+    # requested width x height).
     in_context_edit: bool = False
 
 
@@ -241,7 +248,25 @@ class _Job:
             if v is not None:
                 kw[f] = tuple(v) if f == "uncond_skip_layers" else v
 
-        if req.images and spec.max_reference_images is not None:
+        if req.images and spec.in_context_edit:
+            paths = [self._write_image(b64, i) for i, b64 in enumerate(req.images)]
+            from PIL import Image
+            from _mflux_krea2_edit import target_size
+            try:
+                dims = None
+                if len(paths) > 1:  # several references: the output size is the requested one
+                    dims = (req.width, req.height) if req.width and req.height else _parse_size(req.size)
+                if dims is None:
+                    with Image.open(paths[0]) as im:
+                        dims = im.size
+                size = target_size(*dims)
+            except ValueError as e:
+                self.cleanup()
+                raise BadRequest(str(e)) from e
+            kw["edit_params"] = edit_params
+            kw["width"], kw["height"] = size
+            kw["image_path"] = paths[0] if len(paths) == 1 else paths
+        elif req.images and spec.max_reference_images is not None:
             kw["image_paths"] = [self._write_image(b64, i) for i, b64 in enumerate(req.images)]
         elif req.images:
             path = self._write_image(req.images[0], 0)
@@ -272,7 +297,8 @@ class _Job:
     @staticmethod
     def _edit_params(spec: FamilySpec, req: ImageGenRequest, selection: Any, registry: Any) -> Any:
         """EditParams when an edit toggle is on (None otherwise); rejects every inconsistent combination."""
-        given = [f for f in ("ref_boost", "grounding_px", "ref_position") if getattr(req, f) is not None]
+        given = [f for f in ("ref_boost", "grounding_px", "ref_position", "ref_boost_a", "ref_position_a", "fit_mode")
+                 if getattr(req, f) is not None]
         if not spec.in_context_edit:
             if given:
                 raise BadRequest(f"{spec.label} does not accept: {', '.join(given)}")
@@ -288,11 +314,18 @@ class _Job:
         if not req.images:
             raise BadRequest("edit toggles need a reference image in `images`")
         from _mflux_krea2_edit import EditParams
+        if len(req.images) < 2:
+            two_only = [f for f in ("ref_boost_a", "ref_position_a") if getattr(req, f) is not None]
+            if two_only:
+                raise BadRequest(f"{', '.join(two_only)} need two reference images")
         try:
             return EditParams(
                 ref_boost=req.ref_boost if req.ref_boost is not None else selection.edit.ref_boost,
                 grounding_px=req.grounding_px if req.grounding_px is not None else selection.edit.grounding_px,
-                ref_position=req.ref_position or "aligned")
+                ref_position=req.ref_position or "aligned",
+                ref_boost_a=req.ref_boost_a if req.ref_boost_a is not None else 1.0,
+                ref_position_a=req.ref_position_a or "aligned",
+                fit_mode=req.fit_mode or "fit")
         except ValueError as e:
             raise BadRequest(str(e)) from e
 

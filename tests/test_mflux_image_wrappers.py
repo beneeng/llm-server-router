@@ -62,7 +62,8 @@ class FakeModel:
     def generate_image(self, seed, prompt, **kw):
         self.calls.append({"seed": seed, "prompt": prompt, **kw})
         if kw.get("image_path"):
-            self.image_existed.append(Path(kw["image_path"]).exists())
+            paths = kw["image_path"]
+            self.image_existed.extend(Path(p).exists() for p in ([paths] if isinstance(paths, str) else paths))
         self.image_existed.extend(Path(p).exists() for p in kw.get("image_paths", ()))
         if self.error:
             raise self.error

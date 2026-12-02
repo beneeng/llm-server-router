@@ -8,6 +8,7 @@ handling and the SSE format live in `_mflux_image_app.py`.
 from __future__ import annotations
 
 from _mflux_image_app import FamilySpec, main
+from _mflux_krea2_edit import MAX_REFERENCES
 from _mflux_sliders import KREA2
 
 SPEC = FamilySpec(
@@ -16,6 +17,7 @@ SPEC = FamilySpec(
     model_class="_mflux_krea2_model:Krea2Unified",
     supports_edit=True,
     in_context_edit=True,
+    max_reference_images=MAX_REFERENCES,
     extra_fields=frozenset({"scheduler", "pid_decode", "pid_degrade_sigma"}),
     slider_family=KREA2,
 )

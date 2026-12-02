@@ -36,29 +36,31 @@ def edit_forward(
     latents: mx.array,
     timestep: mx.array,
     context: mx.array,
-    source: mx.array,
+    source: mx.array | list[mx.array],
     ids: mx.array,
     bias: mx.array | None,
 ) -> mx.array:
     """`Krea2Transformer.__call__` with the source tokens in front of the target (only the target is returned).
 
-    `source` is the clean source latent on the target's grid, `ids` the RoPE ids of the whole
-    `[text | source | target]` sequence, `bias` the optional additive attention bias.
+    `source` is the clean source latent (a list for several references, in reference order; each
+    on its own grid), `ids` the RoPE ids of the whole `[text | source(s) | target]` sequence, `bias`
+    the optional additive attention bias.
     """
     tr = transformer
+    sources = source if isinstance(source, (list, tuple)) else [source]
     bs, _, h_orig, w_orig = latents.shape
     x = Krea2Transformer._pad_to_multiple(latents, tr.patch)
     h_, w_ = x.shape[-2] // tr.patch, x.shape[-1] // tr.patch
-    src = Krea2Transformer._pad_to_multiple(source, tr.patch)
 
     tgt_tokens = tr.first(Krea2Transformer._patchify(x, tr.patch))
-    src_tokens = tr.first(Krea2Transformer._patchify(src, tr.patch))
+    src_parts = [tr.first(Krea2Transformer._patchify(Krea2Transformer._pad_to_multiple(s, tr.patch), tr.patch))
+                 for s in sources]
     t = tr.tmlp(Krea2TimestepMLP.timestep_embedding(timestep, tr.tdim)[:, None, :].astype(tgt_tokens.dtype))
     tvec = tr.tproj(t)
 
     context = tr.txtmlp(tr.txtfusion(tr._unpack_context(context), mask=None))
-    txt_len, src_len, tgt_len = context.shape[1], src_tokens.shape[1], tgt_tokens.shape[1]
-    combined = mx.concatenate([context, src_tokens, tgt_tokens], axis=1)
+    txt_len, src_len, tgt_len = context.shape[1], sum(p.shape[1] for p in src_parts), tgt_tokens.shape[1]
+    combined = mx.concatenate([context, *src_parts, tgt_tokens], axis=1)
 
     expected = txt_len + src_len + tgt_len
     if ids.shape[0] != expected:
@@ -106,28 +108,30 @@ class Krea2Unified(Krea2):
         resolved = Krea2._resolve_scheduler(scheduler)
         config = Config(model_config=self.model_config, num_inference_steps=steps, height=height, width=width,
                         guidance=guidance, scheduler=resolved)
-        with Image.open(image_path) as im:
-            image = _flatten_alpha(im)
-        source = self._encode_source(image, height, width)
+        paths = [image_path] if isinstance(image_path, (str, Path)) else list(image_path)
+        if not 1 <= len(paths) <= edit.MAX_REFERENCES:
+            raise ValueError(f"an edit takes 1 to {edit.MAX_REFERENCES} reference images, got {len(paths)}")
+        images = []
+        for path in paths:
+            with Image.open(path) as im:
+                images.append(_flatten_alpha(im))
+        encoded = [self._encode_source(image, height, width, params.fit_mode) for image in images]
+        source = [latents for latents, _ in encoded]
+        grids = [grid for _, grid in encoded]
 
         grounder = self._get_grounder()
-        embeds = grounder.encode(prompt, image, params.grounding_px)
+        embeds = grounder.encode(prompt, images, params.grounding_px)
         neg_embeds = None
         if guidance != 1.0:
-            # The negative is grounded too: empty prompt, same image (as in training).
-            neg_embeds = grounder.encode(negative_prompt or "", image, params.grounding_px)
+            # The negative is grounded too: empty prompt, same images (as in training).
+            neg_embeds = grounder.encode(negative_prompt or "", images, params.grounding_px)
         latents = Krea2LatentCreator.create_noise(seed, height, width)
 
-        h_, w_ = height // 16, width // 16
-        ids = mx.array(edit.sequence_ids(embeds.shape[1], h_, w_, params.ref_position))
-        bias = edit.attention_bias(embeds.shape[1], h_ * w_, h_ * w_, params.ref_boost)
-        bias = mx.array(bias) if bias is not None else None
+        ids, bias = self._layout(embeds.shape[1], height, width, grids, params)
         neg_ids = neg_bias = None
         if neg_embeds is not None:
-            neg_ids = mx.array(edit.sequence_ids(neg_embeds.shape[1], h_, w_, params.ref_position))
-            nb = edit.attention_bias(neg_embeds.shape[1], h_ * w_, h_ * w_, params.ref_boost)
-            neg_bias = mx.array(nb) if nb is not None else None
-        mx.eval(latents, embeds, source, ids)
+            neg_ids, neg_bias = self._layout(neg_embeds.shape[1], height, width, grids, params)
+        mx.eval(latents, embeds, *source, ids)
 
         sigmas = config.scheduler.sigmas
         stepper = Krea2Sampler.make_stepper(resolved, sigmas, seed)
@@ -156,12 +160,30 @@ class Krea2Unified(Krea2):
             generation_time=config.time_steps.format_dict["elapsed"], lora_paths=self.lora_paths,
             lora_scales=self.lora_scales, negative_prompt=negative_prompt)
 
-    def _encode_source(self, image: Image.Image, height: int, width: int) -> mx.array:
-        """Center-crop to the target's aspect ratio, resize, VAE-encode (the node's `crop` fit)."""
-        box = edit.center_crop_box(image.width, image.height, width, height)
-        fitted = image.crop(box).resize((width, height), Image.BICUBIC)
+    @staticmethod
+    def _layout(txt_len: int, height: int, width: int, grids: list[edit.RefGrid], params: edit.EditParams):
+        """RoPE ids and attention bias of `[text | refs | target]` for a text of txt_len tokens."""
+        ids = edit.sequence_ids(txt_len, height // 16, width // 16, params.ref_position, refs=grids,
+                                ref_position_a=params.ref_position_a)
+        bias = edit.attention_bias(txt_len, [g.h * g.w for g in grids], (height // 16) * (width // 16),
+                                   params.ref_boost, params.ref_boost_a)
+        return mx.array(ids), (mx.array(bias) if bias is not None else None)
+
+    def _encode_source(self, image: Image.Image, height: int, width: int,
+                       fit_mode: str = "crop") -> tuple[mx.array, edit.RefGrid]:
+        """VAE-encode a reference for a width x height target: its latent and token grid.
+
+        `crop` centre-crops to the target's aspect ratio and resizes to it. `fit` does the same for
+        a ratio within 8% of the target's and otherwise keeps the image's own ratio (smaller grid,
+        centred on the canvas), see `edit.fit_geometry`.
+        """
+        if fit_mode == "fit":
+            box, (new_w, new_h) = edit.fit_geometry(image.width, image.height, width, height)
+        else:
+            box, (new_w, new_h) = edit.center_crop_box(image.width, image.height, width, height), (width, height)
+        fitted = image.crop(box).resize((new_w, new_h), Image.BICUBIC)
         latents = VAEUtil.encode(vae=self.vae, image=ImageUtil.to_array(fitted), tiling_config=self.tiling_config)
-        return Krea2LatentCreator.pack_latents(latents, height, width)
+        return Krea2LatentCreator.pack_latents(latents, new_h, new_w), edit.ref_grid(new_w, new_h, width, height)
 
     def _get_grounder(self) -> edit.Grounder:
         if self._grounder is None:

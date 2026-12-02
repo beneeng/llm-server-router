@@ -100,6 +100,29 @@ def check_odd_latent_size_is_padded_and_cropped():
     assert out.shape == latents.shape
 
 
+def check_two_references_with_their_own_grids():
+    # [text | ref1 | ref2 | target]: a smaller, centred second grid works, the order and the boosts matter,
+    # and one reference in a list is the same as the bare array.
+    tr = tiny()
+    latents, source, context, t = inputs()
+    small = mx.random.normal((1, 16, H, W // 2), key=mx.random.key(7))            # 4 x 2 tokens
+    grids = [edit.RefGrid(4, 4), edit.RefGrid(4, 2, 0.0, 1.0)]
+    ids = mx.array(edit.sequence_ids(TXT, 4, 4, "aligned", refs=grids))
+    bias = mx.array(edit.attention_bias(TXT, [16, 8], 16, 1.7, 3.5))
+    both = model.edit_forward(tr, latents, t, context, [source, small], ids, bias)
+    swapped_ids = mx.array(edit.sequence_ids(TXT, 4, 4, "aligned", refs=grids[::-1]))
+    swapped = model.edit_forward(tr, latents, t, context, [small, source], swapped_ids, None)
+    flat = model.edit_forward(tr, latents, t, context, [source, small], ids, None)
+    one = model.edit_forward(tr, latents, t, context, [source], ids_for(), None)
+    bare = model.edit_forward(tr, latents, t, context, source, ids_for(), None)
+    mx.eval(both, swapped, flat, one, bare)
+    assert both.shape == latents.shape
+    assert float(mx.max(mx.abs(one - bare))) < 1e-6
+    assert float(mx.max(mx.abs(both - flat))) > 1e-4, "the boosts changed nothing"
+    assert float(mx.max(mx.abs(flat - swapped))) > 1e-4, "the reference order changed nothing"
+    assert float(mx.max(mx.abs(flat - one))) > 1e-4, "the second reference changed nothing"
+
+
 CHECKS = [v for k, v in sorted(globals().items()) if k.startswith("check_")]
 
 if __name__ == "__main__":

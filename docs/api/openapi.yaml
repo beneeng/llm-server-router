@@ -1625,8 +1625,8 @@ components:
 
             An *edit toggle* (`edit` in `ImageToggle`; krea2 Identity/General
             Edit LoRAs) turns the request into an in-context edit and requires
-            exactly one image in `images`; without one an image is a 400, and
-            so is an edit toggle without an image.  Toggles of one `group`
+            one or two images in `images`; without a toggle an image is a 400,
+            and so is an edit toggle without an image.  Toggles of one `group`
             that are on together run at their `scale_shared` instead of
             `scale`.
         ref_boost:
@@ -1653,7 +1653,34 @@ components:
           description: >
             krea2 edits: `aligned` (default, as trained) pins the reference to
             the output layout, `beside` places it next to the canvas so the
-            layout is freer.  400 without an edit toggle.
+            layout is freer.  400 without an edit toggle.  With two images it
+            belongs to the last one.
+        ref_boost_a:
+          type: number
+          exclusiveMinimum: 0
+          nullable: true
+          description: >
+            krea2 edits with two images: attention weight of the first image
+            (`ref_boost` belongs to the last).  Default 1.  400 with one image
+            or without an edit toggle.
+        ref_position_a:
+          type: string
+          enum: [aligned, beside]
+          nullable: true
+          description: >
+            krea2 edits with two images: placement of the first image
+            (`ref_position` belongs to the last).  400 with one image or
+            without an edit toggle.
+        fit_mode:
+          type: string
+          enum: [fit, crop]
+          nullable: true
+          description: >
+            krea2 edits: how a reference of another aspect ratio is fitted to
+            the output.  `fit` (default) keeps its ratio, lands on the 16 px
+            grid and is centred; `crop` centre-crops to the output's ratio.
+            400 without an edit toggle.  With two images the output has the
+            requested width x height.
       required:
         - model
         - prompt

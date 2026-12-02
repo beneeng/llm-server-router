@@ -223,9 +223,16 @@ curl -X POST http://localhost:6300/v1/images/edits \
   full strength they add up to noise.
 - Optional request fields (only with an edit toggle, 400 otherwise): `ref_boost` (>0, weight of the reference; default
   from the toggle, the larger one if several), `grounding_px` (0 = native; lower follows the prompt, higher keeps the
-  likeness), `ref_position` (`aligned` default | `beside`, frees the layout).
+  likeness), `ref_position` (`aligned` default | `beside`, frees the layout), `fit_mode` (`fit` default | `crop`:
+  how a reference of another aspect ratio meets the output; `fit` keeps its ratio and centres it, `crop` centre-crops).
+- **Two reference images** (`images` with 2 entries; at most 2): `[text | image 1 | image 2 | target]`, image i at RoPE
+  frame i. `ref_boost` / `ref_position` belong to the **last** image, `ref_boost_a` (default 1) / `ref_position_a` to
+  the first (the order of comfyui-krea2edit: scene first, subject second). Both go through Qwen3-VL in image order.
+  `ref_boost_a` and `ref_position_a` are 400 with one image.
 - The output has the reference's size, rounded down to a multiple of 16 (not larger than ~2.1 MP, at least 16x16).
-- 400: an image without an edit toggle, an edit toggle without an image, `image_strength`, bad values above.
+  With two images the output has the requested `width` x `height` (or the first image's size without them).
+- 400: an image without an edit toggle, an edit toggle without an image, more than two images, `image_strength`,
+  bad values above.
 
 ## Batch mode (all image backends: sequential)
 

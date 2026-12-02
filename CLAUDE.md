@@ -422,7 +422,12 @@ pack `lbouaraba/comfyui-krea2edit` v2.0.0:
 - Sequence `[text | source | target]`, source at RoPE frame 1 (`aligned` = same h/w as the target, `beside` = shifted right of
   the canvas), target at frame 0, only the target tokens are read out; `ref_boost` is the additive attention bias
   `log(boost)` from target rows to source columns. The source is center-cropped to the target's aspect ratio, bicubic resized,
-  VAE-encoded (the node's `crop` fit; its newer `fit` mode is not ported).
+  VAE-encoded (`fit_mode: crop`); the default `fit_mode: fit` is the node's `fit` (`fit_geometry`: within 8% of the target's
+  ratio it fills the canvas, otherwise the image keeps its ratio, lands on the 16 px grid and is centred, `RefGrid`).
+- Two references (`MAX_REFERENCES`): `[text | ref1 | ref2 | target]` at frames 1 and 2, each on its own grid; `ref_boost` and
+  `ref_position` belong to the last, `ref_boost_a` and `ref_position_a` to the first (upstream convention, scene first,
+  subject second). The grounding template has one vision block per image, in order. One image: output = its size; two:
+  the requested width x height. Not measured: how well the Identity LoRA does with two references.
 - Grounding: prompt plus source image through Qwen3-VL (template in `_mflux_krea2_edit.TEMPLATE`, image area-downscaled to
   `grounding_px`), the 12 usual taps, template prefix stripped, so the image tokens stay in the conditioning. The vision tower
   is loaded from the Krea text encoder checkpoint on first edit; the language layers are the model's own `text_encoder`.

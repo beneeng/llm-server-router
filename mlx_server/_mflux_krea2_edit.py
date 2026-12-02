@@ -7,7 +7,9 @@ LoRA weights alone do nothing useful; the model also needs
 1. the source image as clean in-context tokens: `[text | source | target]`, the
    source at RoPE frame 1, the target at frame 0, h/w aligned (or shifted
    beside the canvas), only the target tokens read out, and `ref_boost` as an
-   additive attention bias `log(boost)` from target rows to source columns;
+   additive attention bias `log(boost)` from target rows to source columns.
+   With two references it is `[text | ref1 | ref2 | target]` at frames 1 and 2;
+   `ref_boost` belongs to the last, `ref_boost_a` to the first;
 2. the instruction encoded together with the source image by Qwen3-VL
    ("grounding"), tapped at the same 12 layers as the plain prompt.
 
@@ -21,11 +23,17 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
 REF_POSITIONS = ("aligned", "beside")
+FIT_MODES = ("fit", "crop")
+
+# With several references the sequence is `[text | ref1 .. refN | target]`, reference i at RoPE
+# frame i+1. `ref_boost` applies to the last reference and `ref_boost_a` to all earlier ones
+# (comfyui-krea2edit: "scene first, subject second"). At most this many are supported.
+MAX_REFERENCES = 2
 
 # Qwen3-VL's own preprocessing (preprocessor_config.json of the Qwen3-VL repos); the Krea
 # repo ships none.
@@ -34,12 +42,31 @@ _PATCH, _TEMPORAL_PATCH, _MERGE = 16, 2, 2
 # A source plus a target sequence doubles the tokens; the author recommends 2 MP or less.
 MAX_PIXELS = 2_100_000
 
-TEMPLATE = (
+_TEMPLATE_HEAD = (
     "<|im_start|>system\nDescribe the image by detailing the color, shape, size, "
     "texture, quantity, text, spatial relationships of the objects and background:"
-    "<|im_end|>\n<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>"
-    "{}<|im_end|>\n<|im_start|>assistant\n"
+    "<|im_end|>\n<|im_start|>user\n"
 )
+_TEMPLATE_TAIL = "{}<|im_end|>\n<|im_start|>assistant\n"
+_IMAGE_BLOCK = "<|vision_start|><|image_pad|><|vision_end|>"
+
+# The template for one reference image.
+TEMPLATE = _TEMPLATE_HEAD + _IMAGE_BLOCK + _TEMPLATE_TAIL
+
+
+def template(image_count: int) -> str:
+    """Grounding template with one vision block per reference image, in reference order."""
+    if image_count < 1:
+        raise ValueError("the grounding template needs at least one image")
+    return _TEMPLATE_HEAD + _IMAGE_BLOCK * image_count + _TEMPLATE_TAIL
+
+
+def expand_image_pads(text: str, counts: Sequence[int]) -> str:
+    """Grow the i-th `<|image_pad|>` placeholder to counts[i] pads (the image's token count)."""
+    parts = text.split("<|image_pad|>")
+    if len(parts) != len(counts) + 1:
+        raise ValueError(f"{len(parts) - 1} image placeholders for {len(counts)} images")
+    return parts[0] + "".join("<|image_pad|>" * n + rest for n, rest in zip(counts, parts[1:]))
 
 
 @dataclass(frozen=True)
@@ -47,14 +74,23 @@ class EditParams:
     ref_boost: float = 1.0
     grounding_px: int = 768
     ref_position: str = "aligned"
+    # Boost of every reference but the last (1.0 = none) and its placement; only matter with 2+ references.
+    ref_boost_a: float = 1.0
+    ref_position_a: str = "aligned"
+    fit_mode: str = "fit"
 
     def __post_init__(self):
-        if not (self.ref_boost > 0 and math.isfinite(self.ref_boost)):
-            raise ValueError("ref_boost must be a positive number")
+        for name in ("ref_boost", "ref_boost_a"):
+            value = getattr(self, name)
+            if not (value > 0 and math.isfinite(value)):
+                raise ValueError(f"{name} must be a positive number")
         if self.grounding_px < 0:
             raise ValueError("grounding_px must not be negative")
-        if self.ref_position not in REF_POSITIONS:
-            raise ValueError(f"ref_position must be one of {', '.join(REF_POSITIONS)}")
+        for name in ("ref_position", "ref_position_a"):
+            if getattr(self, name) not in REF_POSITIONS:
+                raise ValueError(f"{name} must be one of {', '.join(REF_POSITIONS)}")
+        if self.fit_mode not in FIT_MODES:
+            raise ValueError(f"fit_mode must be one of {', '.join(FIT_MODES)}")
 
 
 # ── geometry ─────────────────────────────────────────────────────────────────
@@ -78,6 +114,42 @@ def center_crop_box(src_w: int, src_h: int, dst_w: int, dst_h: int) -> tuple[int
     return left, top, left + cw, top + ch
 
 
+_FIT_CROP_TOLERANCE = 0.08
+
+
+def fit_geometry(src_w: int, src_h: int, dst_w: int, dst_h: int) -> tuple[tuple[int, int, int, int], tuple[int, int]]:
+    """The node's `fit`: ((left, top, right, bottom) crop box, (width, height) to resize it to).
+
+    An image within 8% of the target's aspect fills the target grid exactly (minimal centre crop).
+    A genuinely different aspect ratio is scaled to fit inside the target, keeps its ratio and lands
+    on the 16 px token grid (crop-to-grid, no squash); the model sees it centred, see `RefGrid`.
+    """
+    scale = min(dst_h / src_h, dst_w / src_w)
+    if src_h * scale >= dst_h * (1 - _FIT_CROP_TOLERANCE) and src_w * scale >= dst_w * (1 - _FIT_CROP_TOLERANCE):
+        return center_crop_box(src_w, src_h, dst_w, dst_h), (dst_w, dst_h)
+    new_h = min(max(16, int(src_h * scale) // 16 * 16), max(16, dst_h // 16 * 16))
+    new_w = min(max(16, int(src_w * scale) // 16 * 16), max(16, dst_w // 16 * 16))
+    crop_h = min(src_h, max(1, round(new_h / scale)))
+    crop_w = min(src_w, max(1, round(new_w / scale)))
+    left, top = (src_w - crop_w) // 2, (src_h - crop_h) // 2
+    return (left, top, left + crop_w, top + crop_h), (new_w, new_h)
+
+
+@dataclass(frozen=True)
+class RefGrid:
+    """Token grid of one reference (h x w tokens) and its offset on the target's grid (0 when it fills it)."""
+    h: int
+    w: int
+    off_h: float = 0.0
+    off_w: float = 0.0
+
+
+def ref_grid(width: int, height: int, target_w: int, target_h: int) -> RefGrid:
+    """Grid and centring offset of a reference encoded at width x height on a target_w x target_h canvas."""
+    h, w = height // 16, width // 16
+    return RefGrid(h, w, max(0.0, (target_h // 16 - h) / 2), max(0.0, (target_w // 16 - w) / 2))
+
+
 def grounding_size(width: int, height: int, grounding_px: int) -> tuple[int, int]:
     """Size the vision encoder sees: longest side capped at grounding_px (0 = native)."""
     if grounding_px and max(width, height) > grounding_px:
@@ -88,37 +160,72 @@ def grounding_size(width: int, height: int, grounding_px: int) -> tuple[int, int
 
 # ── positions and attention bias ─────────────────────────────────────────────
 
-def image_ids(frame: float, h: int, w: int, *, shift_w: float = 0.0) -> np.ndarray:
+def image_ids(frame: float, h: int, w: int, *, shift_w: float = 0.0, off_h: float = 0.0) -> np.ndarray:
     """(h*w, 3) RoPE ids (frame, row, column) of one token grid."""
     ids = np.zeros((h, w, 3), dtype=np.float32)
     ids[..., 0] = frame
-    ids[..., 1] = np.arange(h, dtype=np.float32)[:, None]
+    ids[..., 1] = (np.arange(h, dtype=np.float32) + off_h)[:, None]
     ids[..., 2] = np.arange(w, dtype=np.float32)[None, :] + shift_w
     return ids.reshape(h * w, 3)
 
 
 def source_ids(h: int, w: int, ref_position: str) -> np.ndarray:
     """Ids of the source tokens (frame 1). `beside` puts them right of the target canvas (w columns)."""
-    if ref_position == "aligned":
-        return image_ids(1, h, w)
-    if ref_position == "beside":
-        return image_ids(1, h, w, shift_w=float(w))
-    raise ValueError(f"unknown ref_position {ref_position!r}")
+    return reference_ids([RefGrid(h, w)], w, [ref_position])[0]
 
 
-def sequence_ids(txt_len: int, h: int, w: int, ref_position: str) -> np.ndarray:
-    """(txt_len + 2*h*w, 3) ids of `[text | source | target]`: text at the origin, target at frame 0."""
+def reference_ids(refs: Sequence[RefGrid], canvas_w: int, positions: Sequence[str]) -> list[np.ndarray]:
+    """Ids of every reference: frame i+1, rows/columns at the grid's offset.
+
+    `aligned` keeps the offset (token (r, c) sits on target token (r + off_h, c + off_w)). `beside`
+    moves the reference's columns to the right of the canvas, and of the references before it, which
+    drops the horizontal offset; the vertical layout stays.
+    """
+    out, x0 = [], float(canvas_w)
+    for i, (ref, position) in enumerate(zip(refs, positions)):
+        if position not in REF_POSITIONS:
+            raise ValueError(f"unknown ref_position {position!r}")
+        ids = image_ids(i + 1, ref.h, ref.w, off_h=ref.off_h)
+        ids[:, 2] += ref.off_w
+        if position == "beside":
+            ids[:, 2] = ids[:, 2] - ids[:, 2].min() + x0
+            x0 = float(ids[:, 2].max()) + 1.0
+        out.append(ids)
+    return out
+
+
+def sequence_ids(txt_len: int, h: int, w: int, ref_position: str, *, refs: Sequence[RefGrid] | None = None,
+                 ref_position_a: str = "aligned") -> np.ndarray:
+    """Ids of `[text | ref1 .. refN | target]` for an h x w token canvas: text at the origin, target at frame 0.
+
+    Without `refs` there is one reference that fills the canvas. `ref_position` places the last
+    reference, `ref_position_a` the earlier ones.
+    """
+    refs = list(refs) if refs is not None else [RefGrid(h, w)]
+    positions = [ref_position_a] * (len(refs) - 1) + [ref_position]
     text = np.zeros((txt_len, 3), dtype=np.float32)
-    return np.concatenate([text, source_ids(h, w, ref_position), image_ids(0, h, w)], axis=0)
+    return np.concatenate([text, *reference_ids(refs, w, positions), image_ids(0, h, w)], axis=0)
 
 
-def attention_bias(txt_len: int, src_len: int, tgt_len: int, ref_boost: float) -> np.ndarray | None:
-    """Additive logit bias (1, 1, L, L): target rows -> source columns get log(ref_boost). None at boost 1."""
-    if ref_boost == 1.0:
+def attention_bias(txt_len: int, src_len: int | Sequence[int], tgt_len: int, ref_boost: float,
+                   ref_boost_a: float = 1.0) -> np.ndarray | None:
+    """Additive logit bias (1, 1, L, L): target rows -> reference columns get log(boost). None when all are 1.
+
+    `src_len` is the token count of each reference (an int for one). The last reference gets
+    `ref_boost`, every earlier one `ref_boost_a`.
+    """
+    lens = [src_len] if isinstance(src_len, int) else list(src_len)
+    boosts = [ref_boost_a] * (len(lens) - 1) + [ref_boost]
+    if all(b == 1.0 for b in boosts):
         return None
-    total = txt_len + src_len + tgt_len
+    total = txt_len + sum(lens) + tgt_len
+    rows = txt_len + sum(lens)
     bias = np.zeros((1, 1, total, total), dtype=np.float32)
-    bias[:, :, txt_len + src_len:, txt_len:txt_len + src_len] = math.log(max(ref_boost, 1e-4))
+    start = txt_len
+    for length, boost in zip(lens, boosts):
+        if boost != 1.0:
+            bias[:, :, rows:, start:start + length] = math.log(max(boost, 1e-4))
+        start += length
     return bias
 
 
@@ -183,7 +290,10 @@ class Grounder:
         self._visual = visual
 
     def encode(self, prompt: str, image: Any, grounding_px: int) -> Any:
-        """(1, seq, 12 * 2560) conditioning for the transformer, the image's tokens included."""
+        """(1, seq, 12 * 2560) conditioning for the transformer, the image's tokens included.
+
+        `image` is one PIL image or a list of them; the list order is the reference order.
+        """
         import mlx.core as mx
         from mflux.models.common_models.qwen3_vl.qwen3_vl_multimodal import Qwen3VLMultimodal
         from mflux.models.krea2.model.krea2_text_encoder.text_encoder import KREA2_TAP_LAYERS, Krea2TextEncoder
@@ -191,15 +301,18 @@ class Grounder:
 
         self._load()
         te, visual = self._te, self._visual
-        image = image.convert("RGB")
-        gw, gh = grounding_size(image.width, image.height, grounding_px)
-        if (gw, gh) != image.size:
-            image = image.resize((gw, gh), Image.BOX)  # area averaging, as the node's "area" resize
+        images = list(image) if isinstance(image, (list, tuple)) else [image]
+        prepared = []
+        for img in images:
+            img = img.convert("RGB")
+            gw, gh = grounding_size(img.width, img.height, grounding_px)
+            if (gw, gh) != img.size:
+                img = img.resize((gw, gh), Image.BOX)  # area averaging, as the node's "area" resize
+            prepared.append(img)
 
-        inputs = self._processor(images=[image], return_tensors="np")
+        inputs = self._processor(images=prepared, return_tensors="np")
         grid = inputs["image_grid_thw"]
-        count = int(grid[0].prod()) // _MERGE**2
-        text = TEMPLATE.format(prompt).replace("<|image_pad|>", "<|image_pad|>" * count, 1)
+        text = expand_image_pads(template(len(prepared)), [int(row.prod()) // _MERGE**2 for row in grid]).format(prompt)
         ids = mx.array(self._tokenizer(text, return_tensors="np")["input_ids"])
         image_token_id = self._cfg["image_token_id"]
 

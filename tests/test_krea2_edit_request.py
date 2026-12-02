@@ -134,3 +134,58 @@ def test_a_too_large_reference_is_400():
 def test_a_tiny_reference_is_400():
     r, model = _edit({"toggles": {"idt": True}, "images": [_png_b64(8, 8)]})
     assert r.status_code == 400 and model.calls == []
+
+
+# ── two references ───────────────────────────────────────────────────────────
+
+def _two(body, model=None):
+    model = model or FakeModel()
+    body = {"prompt": "p", "toggles": {"idt": True}, "images": [_png_b64(100, 70), _png_b64(160, 90)], **body}
+    return _client(model).post("/v1/images/edits", json=body), model
+
+
+def test_two_references_are_one_edit_at_the_requested_size():
+    r, model = _two({"width": 1024, "height": 576})
+    assert r.status_code == 200
+    call = model.calls[0]
+    assert (call["width"], call["height"]) == (1024, 576)
+    assert len(call["image_path"]) == 2 and "image_paths" not in call
+    params = call["edit_params"]
+    assert (params.ref_boost, params.ref_boost_a, params.fit_mode) == (2.0, 1.0, "fit")
+
+
+def test_two_references_without_a_size_use_the_first_images_size():
+    r, model = _two({})
+    assert r.status_code == 200
+    assert (model.calls[0]["width"], model.calls[0]["height"]) == (96, 64)
+
+
+def test_two_reference_settings_reach_the_model():
+    r, model = _two({"width": 1024, "height": 576, "ref_boost": 1.7, "ref_boost_a": 3.5,
+                     "ref_position_a": "beside", "fit_mode": "crop"})
+    assert r.status_code == 200
+    p = model.calls[0]["edit_params"]
+    assert (p.ref_boost, p.ref_boost_a, p.ref_position_a, p.fit_mode) == (1.7, 3.5, "beside", "crop")
+
+
+def test_three_references_are_400():
+    model = FakeModel()
+    body = {"prompt": "p", "toggles": {"idt": True}, "images": [_png_b64(64, 64)] * 3}
+    r = _client(model).post("/v1/images/edits", json=body)
+    assert r.status_code == 400 and "at most 2" in r.json()["error"]["message"] and not model.calls
+
+
+@pytest.mark.parametrize("extra", [{"ref_boost_a": 2.0}, {"ref_position_a": "beside"}])
+def test_first_reference_settings_need_two_images(extra):
+    r, model = _edit({"toggles": {"idt": True}, **extra})
+    assert r.status_code == 400 and "two reference images" in r.text and not model.calls
+
+
+def test_a_fit_mode_without_an_edit_is_400():
+    r = _client(FakeModel()).post("/v1/images/generations", json={"prompt": "p", "fit_mode": "fit"})
+    assert r.status_code == 400 and "fit_mode" in r.text
+
+
+def test_a_bad_fit_mode_is_400():
+    r, model = _two({"fit_mode": "stretch"})
+    assert r.status_code == 400 and "fit_mode" in r.text and not model.calls

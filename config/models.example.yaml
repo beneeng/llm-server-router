@@ -1,3 +1,5 @@
+# Modular config: `mlx start --config-overlay extra.yaml [--config-overlay more.yaml]` layers files over this
+# one (keys: server, sliders, toggles, models). Same id/name = the overlay's entry replaces the whole entry.
 server:
   host: 127.0.0.1
   port: 6300

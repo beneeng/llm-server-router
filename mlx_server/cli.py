@@ -97,7 +97,8 @@ def start(
     """Start model servers and the router."""
     overlays = [p.expanduser().resolve() for p in config_overlay]
     try:
-        cfg = load_config(overlays=overlays or None)
+        # No flag: load_config() falls back to the overlays remembered by an earlier start.
+        cfg = load_config(overlays=overlays) if overlays else load_config()
     except OverlayError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1)

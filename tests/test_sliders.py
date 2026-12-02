@@ -213,7 +213,9 @@ def test_example_slider_block_is_valid_once_uncommented():
     cfg = _config(model_sliders=tuple(registry), registry=registry,
                   toggles=toggles, model_toggles=tuple(toggles))
     assert [i for i, _ in cfg.models[0].slider_defs()] == ["detail", "realism"]
-    assert [i for i, _ in cfg.models[0].toggle_defs()] == ["film-grain"]
+    assert [i for i, _ in cfg.models[0].toggle_defs()] == ["film-grain", "identity-edit", "general-edit"]
+    identity = dict(cfg.models[0].toggle_defs())["identity-edit"]
+    assert (identity.group, identity.scale_shared, identity.edit.ref_boost) == ("krea2-edit", 0.6, 2.0)
 
 
 # ── backend argv ─────────────────────────────────────────────────────────────

@@ -97,6 +97,10 @@ class ImageGenRequest(BaseModel):
     uncond_skip_layers: Optional[list[int]] = None
     pid_decode: Optional[bool] = None
     pid_degrade_sigma: Optional[float] = None
+    # Edit-LoRA settings (families with in_context_edit); the toggle's config supplies the defaults.
+    ref_boost: Optional[float] = None
+    grounding_px: Optional[int] = None
+    ref_position: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +118,9 @@ class FamilySpec:
     supports_negative_prompt: bool = True
     # Set for families that take slider LoRAs (their backend has supports_sliders).
     slider_family: SliderFamily | None = None
+    # An edit is an in-context edit driven by an edit toggle (no img2img, no image_strength); the
+    # model's generate_image then takes `edit_params`.
+    in_context_edit: bool = False
 
 
 class BadRequest(Exception):
@@ -207,6 +214,8 @@ class _Job:
             raise BadRequest(f"{spec.label} takes {limit}")
         if req.negative_prompt and not spec.supports_negative_prompt:
             raise BadRequest(f"{spec.label} does not accept: negative_prompt")
+        if req.image_strength is not None and spec.in_context_edit:
+            raise BadRequest(f"{spec.label} does not accept: image_strength (edits use an edit toggle, not img2img)")
         if req.image_strength is not None:
             if spec.max_reference_images is not None:
                 raise BadRequest(f"{spec.label} does not accept: image_strength")
@@ -218,6 +227,7 @@ class _Job:
             raise BadRequest(str(e)) from e
         self.active = selection.active
         self.prompt = selection.prompt
+        edit_params = self._edit_params(spec, req, selection, sliders)
 
         kw: dict[str, Any] = {"prompt": self.prompt}
         if req.steps is not None:
@@ -237,7 +247,16 @@ class _Job:
             path = self._write_image(req.images[0], 0)
             from PIL import Image
             with Image.open(path) as im:
-                kw["width"], kw["height"] = im.size
+                size = im.size
+            if edit_params is not None:
+                from _mflux_krea2_edit import target_size
+                try:
+                    size = target_size(*size)
+                except ValueError as e:
+                    self.cleanup()
+                    raise BadRequest(str(e)) from e
+                kw["edit_params"] = edit_params
+            kw["width"], kw["height"] = size
             kw["image_path"] = path
             if req.image_strength is not None:
                 kw["image_strength"] = req.image_strength
@@ -249,6 +268,33 @@ class _Job:
         base = req.seed if req.seed is not None else int(time.time())
         self.seeds = [base + i for i in range(req.n)]
         self.kwargs = kw
+
+    @staticmethod
+    def _edit_params(spec: FamilySpec, req: ImageGenRequest, selection: Any, registry: Any) -> Any:
+        """EditParams when an edit toggle is on (None otherwise); rejects every inconsistent combination."""
+        given = [f for f in ("ref_boost", "grounding_px", "ref_position") if getattr(req, f) is not None]
+        if not spec.in_context_edit:
+            if given:
+                raise BadRequest(f"{spec.label} does not accept: {', '.join(given)}")
+            return None
+        if selection.edit is None:
+            if req.images:
+                ids = [i for i, s in (registry or {}).items() if s.is_edit]
+                raise BadRequest("an edit needs an edit toggle (toggles: {id: true}); "
+                                 + (f"available: {', '.join(ids)}" if ids else "this model has none"))
+            if given:
+                raise BadRequest(f"{', '.join(given)} only apply to edits (turn on an edit toggle)")
+            return None
+        if not req.images:
+            raise BadRequest("edit toggles need a reference image in `images`")
+        from _mflux_krea2_edit import EditParams
+        try:
+            return EditParams(
+                ref_boost=req.ref_boost if req.ref_boost is not None else selection.edit.ref_boost,
+                grounding_px=req.grounding_px if req.grounding_px is not None else selection.edit.grounding_px,
+                ref_position=req.ref_position or "aligned")
+        except ValueError as e:
+            raise BadRequest(str(e)) from e
 
     def _write_image(self, b64: str, index: int) -> str:
         try:

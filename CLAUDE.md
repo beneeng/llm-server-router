@@ -413,6 +413,34 @@ uses them, as `FusedLoRALinear(base, static adapters + sliders)`; without active
 - A changed slider file needs a model restart, a changed config a router restart.
 - Opt-in live check: `MLX_LIVE_SLIDERS=<model> pytest tests/test_sliders_live.py -s` (router running).
 
+**Krea 2 edit toggles (Identity Edit V2 / General Edit V2, `_mflux_krea2_edit.py`, `_mflux_krea2_model.py`)** - the two
+LoRAs (conrad_locke, Civitai 2761113, HF `conradlocke/krea2-identity-edit`; V2 is free for personal and non-commercial use,
+commercial use needs the author's licence - documented only, nothing enforces it) only work with a ported edit path; the
+weights load through the normal slider bank (verified: 256 layers each, no unmatched keys), alone they do nothing useful.
+A toggle with `edit: {ref_boost, grounding_px}` makes an image request an in-context edit, ported from the author's ComfyUI
+pack `lbouaraba/comfyui-krea2edit` v2.0.0:
+- Sequence `[text | source | target]`, source at RoPE frame 1 (`aligned` = same h/w as the target, `beside` = shifted right of
+  the canvas), target at frame 0, only the target tokens are read out; `ref_boost` is the additive attention bias
+  `log(boost)` from target rows to source columns. The source is center-cropped to the target's aspect ratio, bicubic resized,
+  VAE-encoded (the node's `crop` fit; its newer `fit` mode is not ported).
+- Grounding: prompt plus source image through Qwen3-VL (template in `_mflux_krea2_edit.TEMPLATE`, image area-downscaled to
+  `grounding_px`), the 12 usual taps, template prefix stripped, so the image tokens stay in the conditioning. The vision tower
+  is loaded from the Krea text encoder checkpoint on first edit; the language layers are the model's own `text_encoder`.
+  With guidance != 1 the negative is grounded too (empty prompt, same image). `Grounder` is checked against transformers
+  (`MLX_KREA2_REAL=1`, mean cosine to a float32 reference 0.993 vs 0.997 for transformers' own bf16; the image tokens drift
+  with depth in both, that is bf16 noise).
+- krea2 has **no img2img any more**: an image without an edit toggle, an edit toggle without an image and `image_strength`
+  are 400s; `generate_image(edit_params=...)` is the only image path (`Krea2Unified`).
+- One LoRA per task. `group` + `scale_shared` on a toggle: when several of a group are on together each runs at its
+  `scale_shared` (0.6 for these two; at 1.0 + 1.0 they add up to noise, per the author). With both on, `ref_boost` and
+  `grounding_px` are the larger of the two defaults (a guess, not measured).
+- Size: output = reference size rounded down to a multiple of 16, at most about 2.1 MP (source and target double the tokens).
+  Author's settings: Turbo, 8 steps, guidance 1; removals work better on Raw with 20 steps and guidance 3.
+- Memory: each LoRA costs about its file size (1.8 GB; the author also ships `_r128` 0.91 GB and `_r64` 0.46 GB variants).
+- Tests: `tests/test_edit_toggles.py`, `test_krea2_edit.py`, `test_krea2_edit_request.py` (no mflux);
+  `MLX_IMAGE_ENV=... pytest tests/test_krea2_edit_env.py` (tiny random model: with the source masked out the edit forward
+  equals the stock one) and the opt-in real-weights tests there (`MLX_KREA2_REAL=1 MLX_SLIDER_FILES=<both files>`).
+
 **Gemma 4 repetition collapse** — separate structural bug triggered by large system prompts (>10K chars) or many tool definitions (>5-6). Not fixable with `repetition_penalty`. Gemma is excluded from opencode; use via Pi harness or direct curl.
 
 **Qwen3 tool-call parser (AutoToolParser cross-contamination)** — Without `--enable-auto-tool-choice --tool-call-parser qwen`, vllm-mlx falls back to `AutoToolParser("auto")` which tries the Gemma4 format (`<|tool_call>`) *first*. When qwen3.6-moe occasionally generates `<|tool_call>` format (4-bit quantization artifact), the Gemma4 parser fires and fails silently — the tool call content is suppressed, Pi sees the stream end without a `finish_reason`, and reports "output stopped". **Fix**: all Qwen models have `--enable-auto-tool-choice --tool-call-parser qwen` in `extra_args`, which uses `QwenToolParser` directly. The router also normalizes `<|tool_call>` → `<tool_call>` / `<tool_call|>` → `</tool_call>` in assistant message history for non-multimodal models, breaking the feedback loop where Pi stores the malformed content and the model imitates the wrong format.

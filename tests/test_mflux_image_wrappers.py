@@ -185,7 +185,7 @@ def test_mflux_value_error_is_400_with_its_message():
 
 # ── editing ──────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("label", ["krea2", "qwen-image-21"])
+@pytest.mark.parametrize("label", ["qwen-image-21"])  # krea2 edits need an edit toggle: test_krea2_edit_request.py
 @pytest.mark.parametrize("path", ["/v1/images/edits", "/v1/images/generations"])
 def test_edit_renders_at_the_input_size(label, path):
     model = FakeModel()
@@ -222,7 +222,7 @@ def test_moss_rejects_editing(path, body):
     ({"prompt": "p", "images": [base64.b64encode(b"text").decode()]}, "not a readable image"),
 ])
 def test_bad_edit_input_is_400(body, message):
-    r = _client("krea2", FakeModel()).post("/v1/images/edits", json=body)
+    r = _client("qwen-image-21", FakeModel()).post("/v1/images/edits", json=body)
     assert r.status_code == 400
     assert message in r.json()["error"]["message"]
 

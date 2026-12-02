@@ -446,7 +446,8 @@ class MfluxIdeogram(SliderImageBackend):
 class Krea2Backend(SliderImageBackend):
     """Krea 2 image generation via mflux (shared image venv).
 
-    Text-to-image plus img2img edits (`image_path` + `image_strength`).
+    Text-to-image plus in-context edits driven by edit toggles (Identity/General Edit
+    LoRAs, `_mflux_krea2_edit.py`); there is no img2img.
     Model alias e.g. `krea-2` (Turbo) or `krea-2-raw`; both HF repos are gated.
     """
 

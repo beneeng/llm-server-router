@@ -203,8 +203,29 @@ curl -X POST http://localhost:6300/v1/images/edits \
 ```
 
 On mflux2, `/v1/images/edits` is an alias for `/v1/images/generations` with `edit_mode=true`.
-On krea2/qwen-image-21, `images` alone selects editing (on either endpoint); exactly one image, and the output has its
+On qwen-image-21, `images` alone selects editing (on either endpoint); exactly one image, and the output has its
 size (width/height/size are ignored).
+
+#### Krea 2 edits (edit toggles)
+
+krea2 has no img2img. An edit is an **in-context edit** and needs an edit toggle (`/v1/models` shows them: a toggle
+with `edit: {ref_boost, grounding_px}`; example: `identity-edit`, `general-edit`). The reference image goes into the
+model as extra tokens and, together with the prompt, through Qwen3-VL.
+
+```bash
+curl -X POST http://localhost:6300/v1/images/edits \
+  -H "Content-Type: application/json" \
+  -d '{"model":"krea2-turbo","prompt":"full body, on a beach, red coat","images":["<base64>"],
+       "toggles":{"identity-edit":true},"steps":8,"guidance_scale":1}'
+```
+
+- One LoRA per task. Both edit toggles of a `group` on together run at their `scale_shared` (0.6 each), because at
+  full strength they add up to noise.
+- Optional request fields (only with an edit toggle, 400 otherwise): `ref_boost` (>0, weight of the reference; default
+  from the toggle, the larger one if several), `grounding_px` (0 = native; lower follows the prompt, higher keeps the
+  likeness), `ref_position` (`aligned` default | `beside`, frees the layout).
+- The output has the reference's size, rounded down to a multiple of 16 (not larger than ~2.1 MP, at least 16x16).
+- 400: an image without an edit toggle, an edit toggle without an image, `image_strength`, bad values above.
 
 ## Batch mode (all image backends: sequential)
 

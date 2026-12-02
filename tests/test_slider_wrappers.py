@@ -30,6 +30,7 @@ REGISTRY = {
     "detail": sliders.Slider("detail", Path("/loras/d.safetensors"), -2.0, 2.0),
     "real": sliders.Slider("real", Path("/loras/r.safetensors"), -2.0, 2.0, trigger="xTok"),
     "grain": sliders.Slider("grain", Path("/loras/g.safetensors"), trigger="xGrain", scale=0.8),
+    "edit": sliders.Slider("edit", Path("/loras/e.safetensors"), scale=1.0, ref_boost=2.0, grounding_px=768),
 }
 WANT = {"real": -1, "detail": 1.5}
 APPLIED = [("detail", 1.5), ("real", -1.0)]
@@ -146,11 +147,13 @@ def test_core_without_active_sliders_leaves_the_bank_alone(extra):
 
 
 def test_core_edit_uses_sliders():
+    # An edit needs an edit toggle (no img2img); the sliders ride along with it.
     model, bank = FakeModel(), FakeBank()
     seen = _record(model, bank)
-    r = _core(model, bank).post("/v1/images/edits",
-                                json={"prompt": "cat", "images": [_png_b64(32, 32)], "sliders": WANT})
+    r = _core(model, bank).post("/v1/images/edits", json={
+        "prompt": "cat", "images": [_png_b64(32, 32)], "sliders": WANT, "toggles": {"edit": True}})
     assert r.status_code == 200 and seen == [(True, "cat xTok")]
+    assert bank.scopes == [[*APPLIED, ("edit", 1.0)]]
 
 
 @pytest.mark.parametrize("bad", [{"nope": 1}, {"detail": 3}, {"detail": "1"}, [1]])
@@ -194,9 +197,10 @@ def test_core_with_toggles_off_leaves_the_bank_alone(extra):
 def test_core_edit_uses_toggles():
     model, bank = FakeModel(), FakeBank()
     seen = _record(model, bank)
-    r = _core(model, bank).post("/v1/images/edits",
-                                json={"prompt": "cat", "images": [_png_b64(32, 32)], "toggles": TOGGLE})
-    assert r.status_code == 200 and seen == [(True, "cat xGrain")] and bank.scopes == [[("grain", 0.8)]]
+    r = _core(model, bank).post("/v1/images/edits", json={
+        "prompt": "cat", "images": [_png_b64(32, 32)], "toggles": {**TOGGLE, "edit": True}})
+    assert r.status_code == 200 and seen == [(True, "cat xGrain")]
+    assert bank.scopes == [[("grain", 0.8), ("edit", 1.0)]]
 
 
 @pytest.mark.parametrize("bad", [{"nope": True}, {"grain": 1}, {"grain": "true"}, {"detail": True}, [True]])

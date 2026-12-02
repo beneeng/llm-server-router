@@ -90,17 +90,46 @@ class SliderDef(_AdapterFile):
         return self
 
 
+class EditDef(BaseModel):
+    """Marks a toggle as an in-context edit LoRA (needs the source image as reference tokens)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Extra attention weight on the source tokens when this toggle is on (1 = none).
+    ref_boost: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+    # Longest side of the source image as the vision encoder sees it (0 = native size).
+    grounding_px: int = Field(default=768, ge=0)
+
+
 class ToggleDef(_AdapterFile):
     """An optional LoRA: each image request turns it on or off, at this fixed strength."""
 
     scale: float = Field(default=1.0, allow_inf_nan=False)
+    # Toggles of one group that are on together use `scale_shared` instead of `scale`
+    # (LoRAs trained on the same lineage add up to noise at full strength).
+    group: str | None = None
+    scale_shared: float | None = Field(default=None, allow_inf_nan=False)
+    edit: EditDef | None = None
 
-    @field_validator("scale")
+    @field_validator("scale", "scale_shared")
     @classmethod
-    def _not_zero(cls, v: float) -> float:
+    def _not_zero(cls, v: float | None) -> float | None:
         if v == 0:
             raise ValueError("must not be 0 (that would be a toggle that does nothing)")
         return v
+
+    @field_validator("group")
+    @classmethod
+    def _group_not_blank(cls, v: str | None) -> str | None:
+        if v is not None and not v.strip():
+            raise ValueError("must not be blank")
+        return v.strip() if v is not None else None
+
+    @model_validator(mode="after")
+    def _shared_needs_group(self) -> "ToggleDef":
+        if self.scale_shared is not None and self.group is None:
+            raise ValueError("scale_shared needs a group")
+        return self
 
 
 class ModelConfig(BaseModel):

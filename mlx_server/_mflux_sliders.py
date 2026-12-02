@@ -39,10 +39,20 @@ class Slider:
     trigger: str | None = None
     # Set for a toggle: the fixed strength while it is on (min and max are then unused).
     scale: float | None = None
+    # Toggles of one group that are on together run at `scale_shared`.
+    group: str | None = None
+    scale_shared: float | None = None
+    # Set for an in-context edit LoRA (see _mflux_krea2_edit.py).
+    ref_boost: float | None = None
+    grounding_px: int | None = None
 
     @property
     def kind(self) -> str:
         return "slider" if self.scale is None else "toggle"
+
+    @property
+    def is_edit(self) -> bool:
+        return self.ref_boost is not None
 
 
 @dataclass(frozen=True)
@@ -71,9 +81,16 @@ class SliderLoadError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class EditSettings:
+    ref_boost: float
+    grounding_px: int
+
+
+@dataclass(frozen=True)
 class Selection:
     active: tuple[tuple[Slider, float], ...]  # non-zero sliders and toggles that are on, in configuration order
     prompt: str                               # with the triggers of the active ones
+    edit: EditSettings | None = None          # set when an edit toggle is on (the larger value of each field)
 
 
 def load_sliders(text: str) -> dict[str, Slider]:
@@ -81,7 +98,11 @@ def load_sliders(text: str) -> dict[str, Slider]:
     result = {}
     for spec in json.loads(text):
         if "scale" in spec:
-            slider = Slider(spec["id"], Path(spec["path"]), trigger=spec.get("trigger"), scale=spec["scale"])
+            edit = spec.get("edit")
+            slider = Slider(spec["id"], Path(spec["path"]), trigger=spec.get("trigger"), scale=spec["scale"],
+                            group=spec.get("group"), scale_shared=spec.get("scale_shared"),
+                            ref_boost=edit["ref_boost"] if edit else None,
+                            grounding_px=edit["grounding_px"] if edit else None)
         else:
             slider = Slider(spec["id"], Path(spec["path"]), spec["min"], spec["max"], spec.get("trigger"))
         if not slider.path.is_file():
@@ -149,7 +170,20 @@ def prepare(raw: Any, prompt: str, sliders: dict[str, Slider] | None,
                 raise SliderRequestError(f"toggle {item.id!r} must be true or false")
             if value:
                 active.append((item, float(item.scale)))
-    return Selection(tuple(active), _with_triggers(prompt, [s for s, _ in active], family))
+    active = _share_strength(active)
+    edits = [s for s, _ in active if s.is_edit]
+    edit = EditSettings(max(s.ref_boost for s in edits), max(s.grounding_px for s in edits)) if edits else None
+    return Selection(tuple(active), _with_triggers(prompt, [s for s, _ in active], family), edit)
+
+
+def _share_strength(active: list[tuple[Slider, float]]) -> list[tuple[Slider, float]]:
+    """Toggles of one group that are on together run at their shared strength."""
+    counts: dict[str, int] = {}
+    for item, _ in active:
+        if item.scale is not None and item.group:
+            counts[item.group] = counts.get(item.group, 0) + 1
+    return [(item, item.scale_shared if item.scale_shared is not None and counts.get(item.group, 0) > 1 else value)
+            for item, value in active]
 
 
 def _with_triggers(prompt: str, active: list[Slider], family: SliderFamily) -> str:

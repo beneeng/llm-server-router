@@ -56,6 +56,28 @@ server:
 #     trigger: xFilmGrain
 #     label: Film grain
 #     description: Film grain
+#   # Krea 2 Identity Edit V2 / General Edit V2 (conrad_locke, Civitai 2761113; free for personal,
+#   # non-commercial use only). An edit toggle makes an image request an in-context edit: the source
+#   # image goes in as reference tokens and through Qwen3-VL with the prompt (see
+#   # mlx_server/_mflux_krea2_edit.py); there is no img2img on krea2. One LoRA per task; both on at once
+#   # is what `group` + `scale_shared` are for (each at 0.6, at 1.0 they add up to noise).
+#   # `edit.ref_boost`: extra attention on the source (author: Identity 2, General 4);
+#   # `edit.grounding_px`: longest side the vision encoder sees (lower = follows the prompt, higher = likeness).
+#   # Use ~8 steps and guidance 1 on krea2-turbo; at most ~2 MP; each LoRA file costs ~1.8 GB of memory.
+#   identity-edit:
+#     path: ~/.local/share/mlx/loras/krea2_identity_edit_v2.safetensors
+#     group: krea2-edit
+#     scale_shared: 0.6
+#     edit: {ref_boost: 2, grounding_px: 768}
+#     label: Identity edit
+#     description: Restage a person from the reference image (pose, outfit, scene, light)
+#   general-edit:
+#     path: ~/.local/share/mlx/loras/krea2_general_edit_v2.safetensors
+#     group: krea2-edit
+#     scale_shared: 0.6
+#     edit: {ref_boost: 4, grounding_px: 768}
+#     label: General edit
+#     description: Instruction edits (remove, recolor, relight, background, text, restyle)
 
 
 models:

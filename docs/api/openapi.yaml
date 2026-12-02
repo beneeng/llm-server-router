@@ -706,10 +706,13 @@ paths:
         for `/v1/images/generations` with `edit_mode: true`.
 
         Requires `images` array with at least one base64-encoded
-        reference image.  krea2 and qwen-image-21 take exactly one;
+        reference image.  qwen-image-21 takes exactly one;
         `image_strength` (0-1) sets how much of it is kept, and the output
         has its size.  flux3-klein takes up to 10, rejects `image_strength`
-        and sizes the output from the first one.
+        and sizes the output from the first one.  krea2 takes exactly one and
+        only as an in-context edit: it needs an edit toggle (see `toggles`),
+        has no img2img and rejects `image_strength`; the output has the
+        image's size rounded down to a multiple of 16 (at most about 2.1 MP).
         moss-image does not support editing (400).
 
         `sliders` and `toggles` work as on `/v1/images/generations`.
@@ -1514,7 +1517,9 @@ components:
           description: >
             Base64-encoded reference image(s) for img2img (mflux2, krea2,
             qwen-image-21).  First image used as reference; krea2 and
-            qwen-image-21 accept exactly one and render at its size.
+            qwen-image-21 accept exactly one and render at its size.  On krea2
+            the image is the source of an in-context edit and needs an edit
+            toggle (400 otherwise).
             flux3-klein accepts up to 10.
             moss-image rejects this field (400).
         image_strength:
@@ -1522,8 +1527,9 @@ components:
           minimum: 0
           maximum: 1
           description: >
-            Denoising strength for img2img (mflux2, krea2, qwen-image-21).
-            Requires `images`.  400 on flux3-klein.
+            Denoising strength for img2img (mflux2, qwen-image-21).
+            Requires `images`.  400 on flux3-klein and krea2 (krea2 edits use
+            an edit toggle instead).
             Higher = more
             faithful to original.  With 4-step default, only 3
             distinct levels; use 8-12 steps for finer control.
@@ -1616,6 +1622,38 @@ components:
             result then equals a request without it).  Anything but a boolean
             is a 400.  Triggers behave as for `sliders`; toggles apply after
             the sliders, in the model's configured order.
+
+            An *edit toggle* (`edit` in `ImageToggle`; krea2 Identity/General
+            Edit LoRAs) turns the request into an in-context edit and requires
+            exactly one image in `images`; without one an image is a 400, and
+            so is an edit toggle without an image.  Toggles of one `group`
+            that are on together run at their `scale_shared` instead of
+            `scale`.
+        ref_boost:
+          type: number
+          exclusiveMinimum: 0
+          nullable: true
+          description: >
+            krea2 edits: extra attention weight of the reference image
+            (default from the edit toggle; the largest if several are on).
+            400 without an edit toggle.
+        grounding_px:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: >
+            krea2 edits: longest side in pixels the vision encoder sees
+            (0 = native; default from the edit toggle).  Lower follows the
+            prompt more strictly, higher keeps the likeness.  400 without an
+            edit toggle.
+        ref_position:
+          type: string
+          enum: [aligned, beside]
+          nullable: true
+          description: >
+            krea2 edits: `aligned` (default, as trained) pins the reference to
+            the output layout, `beside` places it next to the canvas so the
+            layout is freer.  400 without an edit toggle.
       required:
         - model
         - prompt
@@ -1663,6 +1701,23 @@ components:
           description: Short display name for UIs
         description:
           type: string
+        group:
+          type: string
+          description: Toggles of one group that are on together run at `scale_shared`
+        scale_shared:
+          type: number
+          description: Strength of each toggle of the group while more than one is on
+          example: 0.6
+        edit:
+          type: object
+          description: Present on an edit toggle (krea2 in-context edit LoRA)
+          properties:
+            ref_boost:
+              type: number
+              example: 2
+            grounding_px:
+              type: integer
+              example: 768
       required:
         - id
         - scale

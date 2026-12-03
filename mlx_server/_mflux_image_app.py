@@ -33,6 +33,12 @@ progress counts denoising steps across all of them.
 `sliders` and `toggles` (families with a `slider_family`) pick slider LoRAs with
 their strength and switch optional LoRAs on or off for this request; see
 _mflux_sliders.py.
+
+MLX keeps freed buffers for reuse. Requests of varying shapes (resolution, LoRA
+set, references) make that cache grow over time, so it is capped
+(`--cache-limit-gb`). After every request the log gets `memory: active= cache=
+peak=`: growing `cache` is the buffer cache, growing `active` (beyond the loaded
+sliders) would be a leak.
 """
 from __future__ import annotations
 
@@ -68,6 +74,9 @@ EXTRA_FIELDS = (
     "scheduler", "step_cache_ratio", "teacache_ratio",
     "uncond_skip_layers", "pid_decode", "pid_degrade_sigma",
 )
+
+
+DEFAULT_CACHE_LIMIT_GB = 16
 
 
 class ImageGenRequest(BaseModel):
@@ -185,6 +194,22 @@ class ProgressCallback:
             "percent": int(step / total * 100),
             "eta_seconds": round(per_step * (total - step + 1), 1),
         })
+
+
+def log_memory(label: str) -> None:
+    """One line of MLX memory use; call on the MLX thread."""
+    import mlx.core as mx
+
+    gib = 2**30
+    print(f"[{label}] memory: active={mx.get_active_memory() / gib:.1f}G"
+          f" cache={mx.get_cache_memory() / gib:.1f}G peak={mx.get_peak_memory() / gib:.1f}G", flush=True)
+    mx.reset_peak_memory()
+
+
+def set_cache_limit(gigabytes: float) -> None:
+    import mlx.core as mx
+
+    mx.set_cache_limit(int(gigabytes * 2**30))
 
 
 def error_response(status: int, message: str) -> JSONResponse:
@@ -377,7 +402,8 @@ class _Job:
 
 
 def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Executor, source: str,
-               sliders: dict[str, Slider] | None = None, bank: SliderBank | None = None) -> FastAPI:
+               sliders: dict[str, Slider] | None = None, bank: SliderBank | None = None,
+               after_request: Callable[[], None] | None = None) -> FastAPI:
     """FastAPI app serving `model` (already loaded, owned by `executor`'s single thread)."""
     if bank is None and sliders:
         bank = SliderBank(model, sliders, spec.slider_family)
@@ -400,6 +426,11 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
         finally:
             _reset_callbacks()
             job.cleanup()
+            if after_request is not None:
+                try:
+                    after_request()
+                except Exception:  # diagnostics must not replace the request's outcome
+                    traceback.print_exc()
 
     def _response(results: list, prompt: str) -> dict:
         return {
@@ -495,6 +526,13 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
     return app
 
 
+def _non_negative(text: str) -> float:
+    value = float(text)
+    if not value >= 0:  # also rejects NaN
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
 def build_parser(spec: FamilySpec) -> argparse.ArgumentParser:
     parser = base_parser(spec.description)
     parser.add_argument("--quantize", type=int, default=None, choices=[3, 4, 5, 6, 8],
@@ -503,6 +541,8 @@ def build_parser(spec: FamilySpec) -> argparse.ArgumentParser:
     parser.add_argument("--lora-paths", nargs="+", default=None, help="LoRA .safetensors paths")
     parser.add_argument("--lora-scales", nargs="+", type=float, default=None,
                         help="LoRA scales, one per --lora-paths entry")
+    parser.add_argument("--cache-limit-gb", type=_non_negative, default=DEFAULT_CACHE_LIMIT_GB,
+                        help="Cap of the MLX buffer cache in GiB (default: %(default)s)")
     if spec.slider_family:
         add_sliders_argument(parser)
     if spec.add_args:
@@ -532,7 +572,10 @@ def main(spec: FamilySpec) -> None:
           f" loras={args.lora_paths})", flush=True)
     # The MLX thread that loads the model must also run every generation.
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    executor.submit(set_cache_limit, args.cache_limit_gb).result()
     model = executor.submit(load_model, spec, args).result()
     print(f"[{spec.label}] model loaded, serving on {args.host}:{args.port}", flush=True)
-    app = create_app(spec, model, executor, args.model, sliders=getattr(args, "sliders", None))
+    executor.submit(log_memory, spec.label).result()  # baseline: the loaded model
+    app = create_app(spec, model, executor, args.model, sliders=getattr(args, "sliders", None),
+                     after_request=lambda: log_memory(spec.label))
     serve(app, args.host, args.port)

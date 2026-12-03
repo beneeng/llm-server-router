@@ -567,6 +567,7 @@ models:
   # apply (Krea 8/1.0, MOSS 50/3.0, Qwen 2.1 40, Qwen 2.1 Turbo 8 and it rejects
   # any guidance other than 1 and any scheduler other than "linear").
   # Common extra_args: --quantize, --model-path, --lora-paths, --lora-scales;
+  # --cache-limit-gb caps the MLX buffer cache (default 16);
   # moss-image adds --bake-lora, qwen-image-21 adds --small-text-encoder.
   #
   - name: krea2-turbo                    # generator; txt2img + edits

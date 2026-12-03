@@ -391,6 +391,9 @@ Auto-provisioning only creates a missing env, so a bump is `pip install mflux==X
 keyword the wrappers use against the installed mflux. 0.24 dropped `Flux2Klein.generate_images` and
 `_encode_prompt_pair`'s `batch_size`: mflux2 batches now run per seed (no tensor batching). The legacy `mflux` (Flux1)
 wrapper imports `from mflux import Flux1`, which fails since 0.18 already; no config uses it.
+- The shared app caps the MLX buffer cache (`--cache-limit-gb`, default 16; set it in the model's `extra_args`) and
+  logs `memory: active= cache= peak=` after every request. Added because krea2 grew to a 104 GB footprint over many
+  edits; that the growth was the buffer cache is inferred, so check those lines if it grows again.
 - krea2/moss-image/qwen-image-21 share `_mflux_image_app.py`; a wrapper is just a `FamilySpec`. Unset fields are not
   passed, so mflux's per-model defaults apply (keep steps/guidance out of their config `defaults`: Qwen 2.1 Turbo
   rejects guidance != 1). Edits render at the reference image's size because the router merges width/height defaults

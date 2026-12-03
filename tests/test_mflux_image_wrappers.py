@@ -530,3 +530,56 @@ def test_flux3_prompt_cache_stays_bounded(flux3_model_cls):
         model.generate_image(seed=1, prompt=str(i))
         model.prompt_cache[str(i)] = object()  # what mflux's _encode_prompt does
     assert len(model.prompt_cache) <= 17
+
+
+# ── MLX buffer cache ─────────────────────────────────────────────────────────
+
+def test_cache_limit_defaults_to_16_gb_and_is_configurable():
+    parser = core.build_parser(krea2_wrapper.SPEC)
+    base = ["--model", "krea-2", "--port", "1"]
+    assert parser.parse_args(base).cache_limit_gb == 16
+    assert parser.parse_args([*base, "--cache-limit-gb", "4.5"]).cache_limit_gb == 4.5
+    with pytest.raises(SystemExit):
+        parser.parse_args([*base, "--cache-limit-gb", "-1"])
+
+
+@pytest.mark.parametrize("sse", [False, True])
+@pytest.mark.parametrize("error", [None, ValueError("bad steps")])
+def test_memory_is_reported_after_every_request_on_the_model_thread(sse, error):
+    threads: list[int] = []
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    model_thread = executor.submit(threading.get_ident).result()
+    app = core.create_app(SPECS["krea2"], FakeModel(error=error), executor, "alias",
+                          after_request=lambda: threads.append(threading.get_ident()))
+
+    TestClient(app).post(f"/v1/images/generations?sse={str(sse).lower()}", json={"prompt": "p"})
+
+    assert threads == [model_thread]
+
+
+def test_a_failing_memory_report_does_not_fail_the_request():
+    def broken():
+        raise RuntimeError("no metal")
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    app = core.create_app(SPECS["krea2"], FakeModel(), executor, "alias", after_request=broken)
+
+    assert TestClient(app).post("/v1/images/generations", json={"prompt": "p"}).status_code == 200
+
+
+def test_memory_line_names_active_cache_and_peak(monkeypatch, capsys):
+    calls = []
+    mx = types.ModuleType("mlx.core")
+    mx.get_active_memory = lambda: 30 * 2**30
+    mx.get_cache_memory = lambda: 16 * 2**30
+    mx.get_peak_memory = lambda: 52 * 2**30
+    mx.reset_peak_memory = lambda: calls.append("reset")
+    package = types.ModuleType("mlx")
+    package.core = mx
+    monkeypatch.setitem(sys.modules, "mlx", package)
+    monkeypatch.setitem(sys.modules, "mlx.core", mx)
+
+    core.log_memory("krea2")
+
+    assert capsys.readouterr().out == "[krea2] memory: active=30.0G cache=16.0G peak=52.0G\n"
+    assert calls == ["reset"]  # the next line's peak is that request's own

@@ -177,7 +177,7 @@ def backend(model: ModelConfig, *, label: str, binary: str | None = None,
     if binary:
         argv[0] = str(Path(binary).expanduser())
     argv += extra or []
-    env = os.environ | model.resolve_backend().env_vars(model)
+    env = os.environ | model.process_env()
     env["APC_ENABLED"] = "0"
     env.pop("APC_DISK_PATH", None)
 

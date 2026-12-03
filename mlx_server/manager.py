@@ -185,7 +185,7 @@ def start_model(model: ModelConfig) -> int:
         ensure_backend_env(model.resolve_backend(), log_fh=fh)
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
-        env.update(model.resolve_backend().env_vars(model))
+        env.update(model.process_env())
         proc = subprocess.Popen(
             model.server_args(),
             stdin=subprocess.DEVNULL,

@@ -222,7 +222,7 @@ class Runner:
             # Weights were fetched in their own stage; an engine must not start
             # a surprise download while holding the memory reservation.
             "HF_HUB_OFFLINE": "1",
-            **self.backend.env_vars(self.model),
+            **self.model.process_env(),
         }
         now = time.monotonic()
         self._last_output = now

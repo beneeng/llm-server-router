@@ -198,33 +198,35 @@ models:
       repetition_penalty: 1.05
       max_tokens: 16384
 
-  # ── Qwen3.8 27B dense — OptiQ mixed-precision, 4-bit predominant ───────────
-  # Sensitivity-aware mixed-precision quant of the same Qwen/Qwen3.8-27B base
-  # as qwen3.8-27b above: a KL-divergence sweep over a six-domain calibration
-  # mix bumps 261 sensitive layers to 8-bit and leaves 237 robust ones at
-  # 4-bit (achieved ~5.14 bpw). ~19 GB text weights + 0.9 GB bf16 vision
-  # sidecar — noticeably smaller than the plain 8-bit build, at some quality
-  # cost from the 4-bit majority.
-  # The repo ships its own optiq/mtp.safetensors, but that's only loadable
-  # through the third-party `mlx-optiq` serving tool (not something this repo
-  # depends on) — so it reuses the standalone Qwen3.8-27B-MTP-4bit drafter,
-  # same as qwen3.8-27b; draft/target quant-scheme mismatch only affects
-  # acceptance rate, not correctness.
-  - name: qwen3.8-27b-optiq
-    source: mlx-community/Qwen3.8-27B-OptiQ-4bit
-    backend: mlx-vlm
-    mtp: true
+  # ── Qwen3.8 27B via MTPLX — the everyday 27B ──────────────────────────────
+  # 4-bit dynamic quant with native MTP head. Measured here 2026-12-03 (M5 Max):
+  # decode 68 tok/s short, 44 @8k, 40 @24k, 47 on a long thinking answer (the
+  # former OptiQ/mlx-vlm entry: 52 / 30 / 32 / 27). Peak footprint 39-45 GB.
+  # Qwen3.8 only knows xhigh|medium|low, so "high" is mapped.
+  # Pre-download: hf download Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed
+  - name: qwen3.8-27b-mtplx
+    source: Youssofal/Qwen3.8-27B-MTPLX-Optimized-Speed
+    backend: mtplx
     thinking: true
+    reasoning_effort_map: {high: xhigh}
     lazy: true
-    memory_gb: 26  # ~19 GB text (mixed 4/8-bit) + ~1 GB vision tower + KV-cache + ~2 GB MTP drafter
+    memory_gb: 56
     extra_args:
-      - "--draft-model"
-      - "mlx-community/Qwen3.8-27B-MTP-4bit"
+      - "--depth"
+      - "3"
+      - "--reasoning-effort"
+      - "medium"
+      - "--context-window"
+      - "131072"
+      - "--max-active-requests"
+      - "1"
+      - "--memory-limit"
+      - "54G"  # above every measured peak; stops the session bank from growing without bound
     defaults:
       temperature: 1.0
       top_p: 0.95
       top_k: 20
-      repetition_penalty: 1.05
+      repetition_penalty: 1.0
       max_tokens: 16384
 
   # ── Qwen3.8-Flash-Next — 125B/6B-active MoE, PLE disk-offloaded, 4-bit ──────
@@ -853,3 +855,65 @@ models:
     memory_gb: 70
     video:
       family: h3
+
+  # ── Abliterated alternatives (on daily-use trial since 2026-12-03) ────────
+  # Reduced refusals. Local use only.
+  # grant-ai 6-bit (Blackfrost abliteration): measured 54 tok/s short, 33 @24k,
+  # 29 long thinking answer, peak 51 GB. Its card reports 8.7 % refusals with
+  # thinking and 29.4 % without (not checked here). The env switch is part of
+  # the build; do not add the NAX/compiled-verify switches of its 4-bit sibling.
+  # Pre-download: hf download grant-ai/Qwen3.8-27B-Abliterated-MTPLX-6bit
+  - name: qwen3.8-27b-abliterated-mtplx
+    source: grant-ai/Qwen3.8-27B-Abliterated-MTPLX-6bit
+    backend: mtplx
+    thinking: true
+    reasoning_effort_map: {high: xhigh}
+    lazy: true
+    memory_gb: 56
+    env:
+      MTPLX_FUSE_GDN_PROJECTIONS: all
+    extra_args:
+      - "--profile"
+      - "sustained"
+      - "--depth"
+      - "3"
+      - "--reasoning-effort"
+      - "medium"
+      - "--context-window"
+      - "131072"
+      - "--max-active-requests"
+      - "1"
+      - "--memory-limit"
+      - "54G"  # above every measured peak; stops the session bank from growing without bound
+    defaults:
+      temperature: 1.0
+      top_p: 0.95
+      top_k: 20
+      repetition_penalty: 1.0
+      max_tokens: 16384
+
+  # Inkling 2 Mini with the AtomicChat uncensoring adapter, 4-bit, vision + DSpark.
+  # Measured ~106 tok/s short, ~84 @24k, peak 25-28 GB in the speed run. With
+  # thinking off it still reasons, MTPLX only hides it. Answer quality unchecked.
+  # Thinking Machines' Model Acceptable Use Policy covers modified releases.
+  # Pre-download: hf download munaikh/Inkling-2-Mini-Uncensored-AtomicChat-MTPLX-4bit
+  - name: inkling-2-mini-uncensored-mtplx
+    source: munaikh/Inkling-2-Mini-Uncensored-AtomicChat-MTPLX-4bit
+    backend: mtplx
+    thinking: true
+    lazy: true
+    memory_gb: 50  # --memory-limit 48G plus process overhead
+    extra_args:
+      - "--reasoning-effort"
+      - "medium"
+      - "--context-window"
+      - "131072"
+      - "--memory-limit"
+      - "48G"
+      - "--max-active-requests"
+      - "1"
+    defaults:
+      temperature: 1.0
+      top_p: 1.0
+      repetition_penalty: 1.0
+      max_tokens: 16384

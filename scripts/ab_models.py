@@ -6,7 +6,7 @@ Sampling comes from the model's `defaults`, so this measures the setup as served
 
     scripts/ab_models.py --repeat 3 \\
         --variant "inkling-medium=inkling-2-mini-mtplx:medium" \\
-        --variant "qwen27b=qwen3.8-27b-optiq"
+        --variant "qwen27b=qwen3.8-27b-mtplx"
     scripts/ab_models.py --compare /tmp/ab_models.jsonl
 
 The optional `:effort` suffix is sent as `reasoning_effort`.

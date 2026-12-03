@@ -97,7 +97,7 @@ forwards that a falling acceptance rate can't pay for.
 
 ```bash
 scripts/bench_openai.py --model qwen3.8-flash-next-mtplx --label new --suite long --out /tmp/bench_openai.jsonl
-scripts/ab_models.py --repeat 3 --variant "inkling=inkling-2-mini-mtplx:medium" --variant "qwen=qwen3.8-27b-optiq:medium"
+scripts/ab_models.py --repeat 3 --variant "inkling=inkling-2-mini-mtplx:medium" --variant "qwen=qwen3.8-27b-mtplx:medium"
 scripts/ab_models.py --rescore /tmp/ab_models.jsonl   # after changing a checker
 ```
 
@@ -368,6 +368,15 @@ Notes:
 **Inkling 2 Mini Cyber on `mtplx` (`inkling-2-mini-cyber-mtplx`)** - a local-only, un-hosted derivative: `scripts/merge_mtplx_lora.py` merges the third-party `sergiogmn/Inkling-2-Mini-Cyber-LoRA` (r=16, alpha=32, targets `self_attn.o_proj` on layers 4-23) into an APFS clone of the `inkling-2-mini-mtplx` pack above, at the splice scale (1.55) the released GGUF uses (effective 3.1x B@A), matching its model card's byte-identical-on-3-layers claim. Everything but those 20 BF16 tensors is untouched, so footprint/speed track the base model; `memory_gb: 50` unchanged. Not an official Thinking Machines release - a fine-tune with materially reduced refusals on offensive-cyber and general harmful prompts, built for local authorized security research only (own systems, e.g. a home network you control; never a shared or public endpoint). Not checked against Thinking Machines' Model Acceptable Use Policy, which bars circumventing safeguards without a stated exception for authorized testing.
 - The pack lives at `~/.local/share/mlx/mtplx-packs/inkling-2-mini-cyber/`, built by `scripts/merge_mtplx_lora.py --pack <inkling-2-mini-mtplx snapshot> --adapter <downloaded sergiogmn/Inkling-2-Mini-Cyber-LoRA> --out <that path>`. Re-run it (into a fresh `--out`) if either source changes; the script refuses to overwrite an existing destination. `tests/test_merge_mtplx_lora.py` covers the merge math, symlink dereferencing, and read-only-source handling against synthetic fixtures (no real weights needed).
 - **Known defect, live-checked 2026-11-30**: tool calls are unreliable (2 of 6 in a probe actually returned `tool_calls`; the rest answered a bare word instead) and leak stray text (a number, once a UUID) ahead of `<think>` in `reasoning_content`. Neither the LoRA card nor the splice card mention this; it is plausibly the attention-only edit disrupting structured output, in the same vein as its documented HumanEval+ drop. Everything else (channels, every reasoning effort, images, long context, metrics) passed. **Do not use this model anywhere tool calls matter** (agent/CLI harnesses) - chat only. `tests/test_mtplx_live.py::test_tool_call_round_trip` is expected to fail for this model; that is the known defect, not a regression to chase. opencode has `"tools": false` on its entry for this reason; Pi has no such switch, so its entry is named "(no tool calls)" instead.
+
+**Qwen3.8 27B and uncensored Inkling on `mtplx`** (since 2026-12-03, replaced `qwen3.8-27b-optiq`) -
+`qwen3.8-27b-mtplx` (Youssofal Optimized Speed), `qwen3.8-27b-abliterated-mtplx` (grant-ai 6-bit),
+`inkling-2-mini-uncensored-mtplx` (munaikh); the latter two are on daily-use trial. Per-model engine env variables go
+in the model's `env:` map (`ModelConfig.process_env()`); the grant pack needs `MTPLX_FUSE_GDN_PROJECTIONS=all`.
+Speed measured once each: decode short/24k/long thinking answer 68/40/47 (Youssofal), 54/33/29 (grant), 52/32/27 (old
+OptiQ entry). Tool calls etc. passed `tests/test_mtplx_live.py`; quality and refusal rates were not measured. The
+`--memory-limit 54G` of the Qwen entries was added after the measurements and is not live-tested.
+`qwen3.8-27b-extract` stays on mlx-vlm + OptiQ weights (MTPLX skips thinking with `json_schema`).
 
 **`omlx` (oMLX Lightning MTP, opt-in; the uncensored path)** - serves oQ*e-mtp checkpoints (embedded MTP head, standard layout) such as `latent-variable/Qwen3.8-Flash-Next-heretic-2-oQ4e-mtp`. oMLX forces the PLE table onto SSD (mmap) by itself: loaded ~71 GB, peak ~75 GB, so `memory_gb: 80`. Measured Nov 2026 vs MTPLX/zoo: decode 66-78 short / ~70 @8k / 70-74 @24k, code/JSON 100-117 (MTPLX is faster on short prompts, similar at depth). Gotchas:
 - oMLX is not on PyPI: `Omlx.packages` pins a git commit and `Omlx.build_env` sets `OMLX_WITH_CUSTOM_KERNEL=1` for the pip install (`provision_env` merges `build_env` of every backend sharing the env). The kernel build needs the Xcode Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`); it also pins `mlx==0.32.4` and a git `mlx-lm`, hence its own env.

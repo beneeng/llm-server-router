@@ -71,3 +71,18 @@ def test_child_survives_when_parent_cwd_was_deleted(tmp_path):
     finally:
         os.chdir(saved)
     assert result.returncode == 0, result.stderr
+
+
+def test_model_env_reaches_the_backend_and_wins_over_the_backend_default(monkeypatch, tmp_path):
+    """Some packs need engine switches that only exist as env variables."""
+    monkeypatch.setattr(manager, "STATE_DIR", tmp_path)
+    captured = _fake_start(monkeypatch, tmp_path)
+    model = ModelConfig(name="m", source="s", backend="mtplx",
+                        env={"MTPLX_FUSE_GDN_PROJECTIONS": "all",
+                             "MTPLX_SYSTEM_MEMORY_ABORT_FLOOR_BYTES": "2GiB"})
+
+    manager.start_model(model)
+
+    assert captured["env"]["MTPLX_FUSE_GDN_PROJECTIONS"] == "all"
+    assert captured["env"]["MTPLX_SYSTEM_MEMORY_ABORT_FLOOR_BYTES"] == "2GiB"
+    assert captured["env"]["MLX_MTPLX_NET_SWAP"] == "1"

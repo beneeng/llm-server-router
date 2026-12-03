@@ -36,7 +36,7 @@ def test_reasoning_effort_reaches_the_qwen_template():
     """Qwen's template words the system hint per effort, so the prompt size shows
     which effort the server really rendered (omitted means xhigh)."""
     tokens = {
-        effort: complete("qwen3.8-27b-optiq", "Say OK.", max_tokens=1, enable_thinking=True,
+        effort: complete("qwen3.8-27b-mtplx", "Say OK.", max_tokens=1, enable_thinking=True,
                          **({"reasoning_effort": effort} if effort else {}))["usage"]["prompt_tokens"]
         for effort in (None, "xhigh", "medium", "low")
     }
@@ -47,7 +47,7 @@ def test_reasoning_effort_reaches_the_qwen_template():
 
 def test_qwen_samples_differ_by_seed():
     def sample(seed: int) -> str:
-        answer = complete("qwen3.8-27b-optiq", "Invent a name for a lighthouse and describe it.",
+        answer = complete("qwen3.8-27b-mtplx", "Invent a name for a lighthouse and describe it.",
                           max_tokens=80, enable_thinking=False, temperature=1.0, seed=seed)
         return answer["choices"][0]["message"]["content"]
 

@@ -116,7 +116,7 @@ def run_variant(model_cfg, label: str, extra: list[str], args: argparse.Namespac
         argv[0] = args.python  # benchmark another mlx-vlm version without touching the tool venv
     argv += extra
 
-    env = os.environ | model_cfg.resolve_backend().env_vars(model_cfg)
+    env = os.environ | model_cfg.process_env()
     env["APC_ENABLED"] = "0"
     env.pop("APC_DISK_PATH", None)
 

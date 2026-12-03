@@ -140,6 +140,9 @@ class ModelConfig(BaseModel):
     #   ["--decode-concurrency", "16"]
     #   ["--quantize", "8"]  (for mflux image models)
     extra_args: list[str] = []
+    # Environment variables of the backend process, on top of the backend's own
+    # (these win). For engine switches that have no command-line flag.
+    env: dict[str, str] = {}
     defaults: ModelDefaults = ModelDefaults()
     protected: bool = False
     # False → requests for this model never evict another model. If it does not
@@ -193,6 +196,10 @@ class ModelConfig(BaseModel):
     def _expand_source(cls, v: str) -> str:
         # Local checkpoints may be written as ~/...; HF repo ids never start with ~.
         return os.path.expanduser(v) if v.startswith("~") else v
+
+    def process_env(self) -> dict[str, str]:
+        """What the backend process gets on top of the inherited environment."""
+        return self.resolve_backend().env_vars(self) | self.env
 
     @model_validator(mode="after")
     def _check_backend(self) -> "ModelConfig":

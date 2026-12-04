@@ -221,6 +221,17 @@ def error_response(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": kind}}, status_code=status)
 
 
+class BlackImageError(RuntimeError):
+    """The result is pure black: non-finite pixels are cast to 0, so this is a numerical failure."""
+
+
+def _check_not_black(result: Any, seed: int) -> Any:
+    img = getattr(result, "image", result)
+    if not any(img.convert("RGB").getextrema()[band][1] for band in range(3)):
+        raise BlackImageError(f"the model returned a pure black image (seed {seed}): numerical failure, not a result")
+    return result
+
+
 def _encode_png(result: Any) -> str:
     img = getattr(result, "image", result)  # GeneratedImage or a raw PIL image
     buf = io.BytesIO()
@@ -428,7 +439,7 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
         model.callbacks.register(cb)
         try:
             with bank.apply(job.active) if job.active else contextlib.nullcontext():
-                return [model.generate_image(seed=s, **job.kwargs) for s in job.seeds]
+                return [_check_not_black(model.generate_image(seed=s, **job.kwargs), s) for s in job.seeds]
         except GenerationAborted:
             return None
         except ValueError as e:  # mflux's own argument checks
@@ -477,7 +488,7 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
                 results = await task
             except BadRequest as e:
                 return error_response(400, str(e))
-            except SliderLoadError as e:
+            except (SliderLoadError, BlackImageError) as e:
                 traceback.print_exc()
                 return error_response(500, str(e))
             finally:

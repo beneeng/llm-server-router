@@ -51,7 +51,8 @@ class FakeRegistry:
 class FakeModel:
     """Mimics an mflux model: runs the callbacks like GenerationContext does."""
 
-    def __init__(self, raw=False, error=None, default_steps=3):
+    def __init__(self, raw=False, error=None, default_steps=3, black=False):
+        self.black = black
         self.callbacks = FakeRegistry()
         self.calls: list[dict] = []
         self.raw = raw
@@ -74,7 +75,7 @@ class FakeModel:
         for t in range(steps):
             for cb in self.callbacks.callbacks:
                 cb.call_in_loop(t=t, seed=seed, prompt=prompt, latents=None, config=config, time_steps=None)
-        img = Image.new("RGB", (kw.get("width", 32), kw.get("height", 32)), (seed % 256, 0, 0))
+        img = Image.new("RGB", (kw.get("width", 32), kw.get("height", 32)), (0, 0, 0) if self.black else (seed % 256, 1, 0))
         return img if self.raw else SimpleNamespace(image=img)
 
 
@@ -135,6 +136,21 @@ def test_raw_pil_result_is_encoded():
     r = _client("qwen-image-21", FakeModel(raw=True)).post("/v1/images/generations", json={"prompt": "p"})
     assert r.status_code == 200
     assert _decode(r.json()["data"][0]["b64_json"]).size == (32, 32)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_all_black_result_is_an_error_not_an_image(raw):
+    # Non-finite pixels are cast to 0, so a numerical failure arrives as a pure black picture.
+    r = _client("krea2", FakeModel(black=True, raw=raw)).post("/v1/images/generations", json={"prompt": "p", "seed": 5})
+    assert r.status_code == 500
+    assert r.json()["error"]["type"] == "server_error"
+    assert "seed 5" in r.json()["error"]["message"]
+
+
+def test_all_black_result_is_an_sse_error_event():
+    r = _client("krea2", FakeModel(black=True)).post("/v1/images/generations?sse=true", json={"prompt": "p"})
+    last = _sse_events(r.text)[-1]
+    assert last["type"] == "error" and "black" in last["message"]
 
 
 def test_n_generates_consecutive_seeds():

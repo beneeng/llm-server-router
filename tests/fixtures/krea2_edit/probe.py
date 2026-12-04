@@ -175,6 +175,28 @@ def check_nag_with_another_text_changes_the_output_and_alpha_zero_does_not():
     assert not bool(mx.any(mx.isnan(guided))), "NaN in the guided output"
 
 
+def check_text_mlp_avoids_the_compiled_gelu():
+    # MLX's compiled nn.gelu_approx turned txtmlp into NaN (black images) in a long-running process.
+    from mlx import nn
+    tr = tiny()
+    x = mx.random.normal((1, TXT, 8), key=mx.random.key(5)) * 3
+    mlp = tr.txtmlp
+    want = mlp.linear_out(nn.gelu_approx(mlp.linear_in(mlp.norm(x))))
+    mx.eval(want)
+
+    def forbidden(_):
+        raise AssertionError("txtmlp called the compiled nn.gelu_approx")
+
+    original, nn.gelu_approx = nn.gelu_approx, forbidden
+    try:
+        got = mlp(x)
+        mx.eval(got)
+    finally:
+        nn.gelu_approx = original
+    diff = float(mx.max(mx.abs(got - want)))
+    assert diff < 1e-5, f"max diff {diff}"
+
+
 CHECKS = [v for k, v in sorted(globals().items()) if k.startswith("check_")]
 
 if __name__ == "__main__":

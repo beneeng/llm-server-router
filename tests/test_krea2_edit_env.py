@@ -26,6 +26,7 @@ CHECKS = [
     "odd_latent_size_is_padded_and_cropped", "two_references_with_their_own_grids",
     "nag_formula_matches_a_numpy_reference", "nag_with_the_same_text_on_both_sides_is_the_plain_forward",
     "nag_with_another_text_changes_the_output_and_alpha_zero_does_not",
+    "text_mlp_avoids_the_compiled_gelu",
 ]
 
 

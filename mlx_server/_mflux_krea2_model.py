@@ -11,6 +11,7 @@ Imports mflux at module level: only load it in the image env.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import mlx.core as mx
@@ -18,6 +19,7 @@ from mflux.models.common.config.config import Config
 from mflux.models.common.vae.vae_util import VAEUtil
 from mflux.models.krea2.latent_creator.krea2_latent_creator import Krea2LatentCreator
 from mflux.models.krea2.model.krea2_sampler import Krea2Sampler
+from mflux.models.krea2.model.krea2_transformer.text_mlp import Krea2TextMLP
 from mflux.models.krea2.model.krea2_transformer.timestep_embedder import Krea2TimestepMLP
 from mflux.models.krea2.model.krea2_transformer.transformer import Krea2Transformer
 from mflux.models.krea2.variants.txt2img.krea2 import Krea2
@@ -30,6 +32,21 @@ from _mflux_krea2_nag import edit_forward_nag
 
 # mflux caches every prompt's embeddings for the model's lifetime, which grows without bound in a server.
 _PROMPT_CACHE_LIMIT = 16
+
+
+def _text_mlp_forward(self: Krea2TextMLP, x: mx.array) -> mx.array:
+    """mflux's `Krea2TextMLP.__call__` with `nn.gelu_approx` written out.
+
+    `nn.gelu_approx` is an `mx.compile(shapeless=True)` function. With mlx 0.32.5 (M5 Max, 8-bit
+    weights) this MLP returned NaN for some prompts once the process had rendered a few images,
+    which shows as a black picture: 50 of 58 recorded cases, 0 with the formula below. The cause
+    inside MLX is not known. Re-check with scripts/diag_krea2_nan.py before removing this.
+    """
+    h = self.linear_in(self.norm(x))
+    return self.linear_out(0.5 * h * (1 + mx.tanh(math.sqrt(2 / math.pi) * (h + 0.044715 * h**3))))
+
+
+Krea2TextMLP.__call__ = _text_mlp_forward
 
 
 def edit_forward(

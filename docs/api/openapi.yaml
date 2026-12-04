@@ -653,6 +653,11 @@ paths:
         SSE); the model is never left partly modified.  The first use of a
         slider reads its file and can take some seconds.
 
+        **Black results (krea2, moss-image, qwen-image-21, flux3-klein):**  a
+        pure black image means non-finite pixels, so it is a 500 naming the
+        seed (an `error` event under SSE) instead of an image.  This applies to
+        generations and edits.
+
         **Toggle LoRAs (same backends):**  `toggles` switches optional LoRAs
         on or off per request (`true`/`false`); an enabled one is applied at the
         fixed strength from the server config, and its `trigger` is appended

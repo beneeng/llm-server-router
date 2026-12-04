@@ -406,6 +406,17 @@ wrapper imports `from mflux import Flux1`, which fails since 0.18 already; no co
   Krea-2 repos are gated. Pre-download only the files mflux loads (~26-36 GB each, see the example comment), a
   first-start download is beyond the 120 s port timeout.
 
+**Black images on krea2 (NaN in `txtmlp`, fixed 2026-12-04)** - about a third of a txt2img batch came out pure black.
+Not the VAE and not the seed: `Krea2TextMLP` returned NaN once the process had rendered a few images, with MLX's
+compiled `nn.gelu_approx` (`mx.compile(shapeless=True)`; mlx 0.32.5, M5 Max, q8). A fresh process computes the same
+input correctly, so single-request checks cannot reproduce it. `_mflux_krea2_model.py` replaces the MLP's forward with
+the written-out formula (50 of 58 recorded cases black before, 0 after). The cause inside MLX is unknown; `nn.silu`
+and the timestep MLP's `gelu_approx` are compiled the same way and were left alone (not seen to fail).
+- `_mflux_image_app.py` turns a pure black result into a 500 for every family on that core (not mflux2/ideogram).
+- Before a mlx or mflux bump drops the override, render a long batch: `scripts/diag_krea2_nan.py CASES.json` checks
+  every stage of a request.
+- `tests/test_mflux_image_env.py` fails for krea2 on `image_paths` (older than this fix, open).
+
 **Slider and toggle LoRAs (`_mflux_sliders.py`; krea2, mflux2, mflux-ideogram)** - registry `sliders:` at the top of
 models.yaml, per-model `sliders: [ids]`, request field `sliders: {id: scale}`. A toggle is the same with a fixed strength:
 registry `toggles:` (`scale`, default 1), per-model `toggles: [ids]`, request field `toggles: {id: bool}`; for the bank it

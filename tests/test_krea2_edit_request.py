@@ -250,3 +250,47 @@ def test_bad_nag_requests_are_400(extra, word):
 def test_nag_without_an_edit_is_400():
     r = _client(FakeModel()).post("/v1/images/generations", json={"prompt": "p", "nag_phi": 4, "negative_prompt": "x"})
     assert r.status_code == 400 and "nag_phi" in r.text
+
+
+def _size_of(path):
+    from PIL import Image
+    with Image.open(path) as im:
+        return im.size
+
+
+def test_ref_crop_crops_the_reference_and_sets_the_size():
+    seen = {}
+
+    class Spy(FakeModel):
+        def generate_image(self, **kw):
+            seen["size"] = _size_of(kw["image_path"])
+            return super().generate_image(**kw)
+
+    r, model = _one({"ref_crop": [0.5, 0.0, 1.0, 1.0], "images": [_png_b64(160, 80)]}, Spy())
+    assert r.status_code == 200
+    assert seen["size"] == (80, 80)
+    assert (model.calls[0]["width"], model.calls[0]["height"]) == (80, 80)
+
+
+def test_ref_crop_per_image_allows_null():
+    seen = []
+
+    class Spy(FakeModel):
+        def generate_image(self, **kw):
+            seen.extend(_size_of(p) for p in kw["image_path"])
+            return super().generate_image(**kw)
+
+    r, _ = _two({"width": 1024, "height": 576, "ref_crop": [None, [0, 0, 0.5, 0.5]]}, Spy())
+    assert r.status_code == 200
+    assert seen == [(100, 70), (80, 45)]
+
+
+def test_a_bad_ref_crop_is_400():
+    for bad in ([0.5, 0, 0.5, 1], [0, 0, 1.2, 1], [0, 0, 1], "x", [[0, 0, 1, 1], [0, 0, 1, 1]]):
+        r, model = _one({"ref_crop": bad})
+        assert r.status_code == 400 and "ref_crop" in r.text and not model.calls, bad
+
+
+def test_a_ref_crop_without_an_edit_is_400():
+    r = _client(FakeModel()).post("/v1/images/generations", json={"prompt": "p", "ref_crop": [0, 0, 1, 1]})
+    assert r.status_code == 400 and "ref_crop" in r.text

@@ -116,6 +116,10 @@ class ImageGenRequest(BaseModel):
     ref_position_a: Optional[str] = None
     # "fit" (default) or "crop": how a reference of another aspect ratio is fitted to the output.
     fit_mode: Optional[str] = None
+    # Crop each reference before the edit: [left, top, right, bottom] as fractions of the image (one box for
+    # one image, else a list with a box or null per image). The edit then sees only that part (and renders at
+    # its size unless output_size is "request"), e.g. an arm without the face.
+    ref_crop: Any = None
     # "reference" (default): an edit with one image renders at that image's size. "request": at width x height
     # (several images always do), so a character reference can become a wide sheet or a square portrait.
     output_size: Optional[str] = None
@@ -285,8 +289,14 @@ class _Job:
         if req.images and spec.in_context_edit:
             paths = [self._write_image(b64, i) for i, b64 in enumerate(req.images)]
             from PIL import Image
-            from _mflux_krea2_edit import target_size
+            from _mflux_krea2_edit import crop_pixels, parse_ref_crops, target_size
             try:
+                for path, box in zip(paths, parse_ref_crops(req.ref_crop, len(paths))):
+                    if box is not None:
+                        with Image.open(path) as im:
+                            im.load()
+                            cropped = im.crop(crop_pixels(box, *im.size))
+                        cropped.save(path, format="PNG")
                 dims = None
                 if len(paths) > 1 or req.output_size == "request":  # several references, or asked for: the requested size
                     dims = (req.width, req.height) if req.width and req.height else _parse_size(req.size)
@@ -332,7 +342,7 @@ class _Job:
     def _edit_params(spec: FamilySpec, req: ImageGenRequest, selection: Any, registry: Any) -> Any:
         """EditParams when an edit toggle is on (None otherwise); rejects every inconsistent combination."""
         given = [f for f in ("ref_boost", "grounding_px", "ref_position", "ref_boost_a", "ref_position_a", "fit_mode",
-                             "output_size", "nag_phi", "nag_tau", "nag_alpha") if getattr(req, f) is not None]
+                             "ref_crop", "output_size", "nag_phi", "nag_tau", "nag_alpha") if getattr(req, f) is not None]
         if not spec.in_context_edit:
             if given:
                 raise BadRequest(f"{spec.label} does not accept: {', '.join(given)}")

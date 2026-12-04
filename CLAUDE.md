@@ -454,6 +454,8 @@ pack `lbouaraba/comfyui-krea2edit` v2.0.0:
   formulas (numpy) and by the invariant that the same text on both sides equals the plain forward
   (`tests/fixtures/krea2_edit/probe.py`); not compared with the ComfyUI output. Request: `nag_phi` (on switch), `nag_tau`,
   `nag_alpha`, needs `negative_prompt` and guidance 1.
+- `ref_crop` (`parse_ref_crops`, `crop_pixels`): fractional crop box per reference, applied to the temp file in `_Job` before
+  size, grounding and VAE see it, so a detail view (arm, claw) carries no face; the output size follows the crop.
 - krea2 has **no img2img any more**: an image without an edit toggle, an edit toggle without an image and `image_strength`
   are 400s; `generate_image(edit_params=...)` is the only image path (`Krea2Unified`).
 - One LoRA per task. `group` + `scale_shared` on a toggle: when several of a group are on together each runs at its

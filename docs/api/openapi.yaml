@@ -1671,6 +1671,16 @@ components:
             krea2 edits with two images: placement of the first image
             (`ref_position` belongs to the last).  400 with one image or
             without an edit toggle.
+        ref_crop:
+          nullable: true
+          description: >
+            krea2 edits: crop the reference(s) before the edit, as
+            `[left, top, right, bottom]` fractions of the image (0..1).  One
+            box with one image, otherwise a list with one box or null per
+            image.  The edit sees only that part, so an arm or a claw
+            carries no face into the result; the output size follows the
+            crop unless `output_size` is `request`.  400 for a bad box, a
+            wrong count or without an edit toggle.
         fit_mode:
           type: string
           enum: [fit, crop]

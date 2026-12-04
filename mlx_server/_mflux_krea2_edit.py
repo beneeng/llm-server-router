@@ -121,6 +121,39 @@ def target_size(width: int, height: int) -> tuple[int, int]:
     return w, h
 
 
+def parse_ref_crops(value, count: int) -> list[tuple[float, float, float, float] | None]:
+    """One crop box per reference from the request's `ref_crop`.
+
+    A box is `[left, top, right, bottom]` as fractions of the image (0..1, left < right, top < bottom).
+    `ref_crop` is one box (with one image) or a list with one box or null per image.
+    """
+    def box(v, where):
+        if v is None:
+            return None
+        if (not isinstance(v, (list, tuple)) or len(v) != 4
+                or not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)):
+            raise ValueError(f"{where} must be [left, top, right, bottom] as numbers")
+        l, t, r, b = (float(x) for x in v)
+        if not (0 <= l < r <= 1 and 0 <= t < b <= 1):
+            raise ValueError(f"{where} needs 0 <= left < right <= 1 and 0 <= top < bottom <= 1")
+        return l, t, r, b
+
+    if value is None:
+        return [None] * count
+    if isinstance(value, (list, tuple)) and value and all(not isinstance(x, (list, tuple, type(None))) for x in value):
+        value = [value]  # a single flat box
+    if not isinstance(value, (list, tuple)) or len(value) != count:
+        raise ValueError(f"ref_crop needs one box (or null) per reference image ({count})")
+    return [box(v, f"ref_crop[{i}]") for i, v in enumerate(value)]
+
+
+def crop_pixels(box: tuple[float, float, float, float], width: int, height: int) -> tuple[int, int, int, int]:
+    """A fractional crop box as pixel box (left, top, right, bottom), at least 1 px wide and high."""
+    l, t, r, b = box
+    left, top = min(round(l * width), width - 1), min(round(t * height), height - 1)
+    return left, top, max(round(r * width), left + 1), max(round(b * height), top + 1)
+
+
 def center_crop_box(src_w: int, src_h: int, dst_w: int, dst_h: int) -> tuple[int, int, int, int]:
     """Crop box (left, top, right, bottom) with the target's aspect ratio, centered (the node's `crop` fit)."""
     scale = max(dst_w / src_w, dst_h / src_h)

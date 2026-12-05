@@ -46,6 +46,7 @@ for w in (flux3_wrapper, krea2_wrapper, moss_image_wrapper, qwen21_wrapper):
     report["families"][spec.label] = {
         "init": params(c.__init__), "generate": params(c.generate_image),
         "extra_fields": sorted(spec.extra_fields), "supports_edit": spec.supports_edit,
+        "in_context_edit": spec.in_context_edit,
         "multi_reference": spec.max_reference_images is not None,
         "max_references": spec.max_reference_images,
         "negative_prompt": spec.supports_negative_prompt,
@@ -133,7 +134,9 @@ def test_family_accepts_every_kwarg_the_wrapper_sends(report, label):
     sent = {"seed", "prompt", "num_inference_steps", "guidance", "width", "height", *fam["extra_fields"]}
     if fam["negative_prompt"]:
         sent.add("negative_prompt")
-    if fam["multi_reference"]:
+    if fam["in_context_edit"]:  # one path or a list in `image_path`, however many references
+        sent |= {"image_path", "edit_params"}
+    elif fam["multi_reference"]:
         sent.add("image_paths")
     elif fam["supports_edit"]:
         sent |= {"image_path", "image_strength"}

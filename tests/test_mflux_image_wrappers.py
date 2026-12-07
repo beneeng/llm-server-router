@@ -533,9 +533,9 @@ def test_flux3_model_picks_the_variant_by_references(flux3_model_cls):
     assert (kw["width"], kw["height"]) == (None, None)
 
 
-def test_flux3_distilled_rejects_guidance_and_base_takes_it(flux3_model_cls):
-    with pytest.raises(ValueError, match="guidance"):
-        flux3_model_cls(supports_guidance=False).generate_image(seed=1, prompt="p", guidance=3.5)
+def test_flux3_distilled_accepts_guidance_and_base_takes_it(flux3_model_cls):
+    # mflux drops it on the distilled model; clients that always send it must not get a 400.
+    flux3_model_cls(supports_guidance=False).generate_image(seed=1, prompt="p", guidance=1.0)
     _, kw = flux3_model_cls(supports_guidance=True).generate_image(seed=1, prompt="p", guidance=3.5)
     assert kw["guidance"] == 3.5
 

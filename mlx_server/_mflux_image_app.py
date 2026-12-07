@@ -21,7 +21,8 @@ Request handling rules:
     size on an edit: mflux derives it from the first reference.
   - Fields the family does not accept, and editing on a txt2img-only family,
     are rejected with 400, never silently dropped. A ValueError raised by mflux
-    (e.g. Qwen's step/guidance check) is a 400 with mflux's message.
+    (e.g. Qwen's step/guidance check) is a 400 with mflux's message. One exception:
+    distilled FLUX 3 Klein ignores `guidance_scale`.
 
 SSE progress via ?sse=true (same event format as mflux2):
   progress: {"type":"progress","step":N,"total":N,"percent":N,"eta_seconds":N}

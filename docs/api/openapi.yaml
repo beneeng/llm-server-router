@@ -620,9 +620,9 @@ paths:
         **flux3-klein (FLUX 3 Image Klein, distilled or Base):**  Text-to-image,
         or editing with 1-10 reference images in `images`; an edit takes its
         size from the first reference (width/height/size are ignored).
-        `guidance_scale` is Base only.  `negative_prompt`, `image_strength`,
-        the family-specific fields above, more than 10 images and
-        `guidance_scale` on the distilled model are a 400.
+        `guidance_scale` applies to Base only; the distilled model ignores it.
+        `negative_prompt`, `image_strength`, the family-specific fields above
+        and more than 10 images are a 400.
 
         **SSE streaming (mflux2, krea2, moss-image, qwen-image-21,
         flux3-klein, `?sse=true`):**  Each line is

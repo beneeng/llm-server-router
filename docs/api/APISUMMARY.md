@@ -195,9 +195,9 @@ limits) come back as 400 with mflux's message (as an `error` event under SSE). `
 Config entry (`models.example.yaml`): `flux3-klein` (distilled, 16 steps; the Base variant defaults to 50 steps).
 Text-to-image and editing with 1-10 reference images in `images` (either endpoint). An edit takes its size from the
 first reference (width/height/size are ignored); references are downscaled by mflux (about 4 MP for a single one,
-1 MP each for several). `guidance_scale` is Base only. `negative_prompt`, `image_strength`, the family-specific fields
-above, more than 10 images and `guidance_scale` on the distilled model are a 400. No prompt upsampling: send detailed
-prompts.
+1 MP each for several). `guidance_scale` applies to Base only; the distilled model ignores it. `negative_prompt`,
+`image_strength`, the family-specific fields above and more than 10 images are a 400. No prompt upsampling: send
+detailed prompts.
 
 ### Image-to-image editing (mflux2, krea2, qwen-image-21, flux3-klein)
 

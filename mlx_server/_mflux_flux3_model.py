@@ -16,9 +16,6 @@ _PROMPT_CACHE_LIMIT = 16
 class Flux3KleinUnified(Flux3KleinEdit, Flux3Klein):
     def generate_image(self, seed, prompt, image_paths=None, num_inference_steps=None,
                        width=None, height=None, guidance=None):
-        if guidance is not None and not self.model_config.supports_guidance:
-            # mflux would silently drop it.
-            raise ValueError("guidance_scale is only supported by FLUX 3 Image Klein Base, not the distilled model")
         if len(self.prompt_cache) > _PROMPT_CACHE_LIMIT:
             self.prompt_cache.clear()
         kwargs = dict(seed=seed, prompt=prompt, num_inference_steps=num_inference_steps, guidance=guidance)

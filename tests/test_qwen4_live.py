@@ -4,6 +4,10 @@
     MLX_LIVE_ROUTER=1 \\
         ~/.local/share/uv/tools/mlx-server/bin/python -m pytest tests/test_qwen4_live.py -v -s
 
+Another Qwen4 build (e.g. an uncensored one) can be checked the same way:
+MLX_LIVE_MODEL=<name> MLX_LIVE_URL=http://127.0.0.1:6399/v1/chat/completions
+(a standalone server, see scripts/probe_qwen4_variant.py).
+
 The first request lazy-starts the model (up to ~2 min). What matters for callers:
 an image in a user message is really read, `enable_thinking` per request works
 (jundot/omlx #6038 would break it if a default reasoning_effort were set), and
@@ -23,8 +27,8 @@ from PIL import Image, ImageDraw, ImageFont
 pytestmark = pytest.mark.skipif(not os.environ.get("MLX_LIVE_ROUTER"),
                                 reason="set MLX_LIVE_ROUTER=1 with the router running")
 
-URL = "http://127.0.0.1:6300/v1/chat/completions"
-MODEL = "qwen4-35b-a3b"
+URL = os.environ.get("MLX_LIVE_URL", "http://127.0.0.1:6300/v1/chat/completions")
+MODEL = os.environ.get("MLX_LIVE_MODEL", "qwen4-35b-a3b")
 
 
 def complete(messages: list[dict], **fields) -> dict:

@@ -918,3 +918,32 @@ models:
       top_p: 1.0
       repetition_penalty: 1.0
       max_tokens: 16384
+
+  # Upscalers (POST /v1/images/upscale; one image, `scale` or `short_edge`, no prompt).
+  # hat-l: HAT-L classical super-resolution, scale 2 or 4, does not invent texture.
+  # seedvr2: one-step restoration, scale 1-8 or short_edge, can add detail.
+  # Pre-download:
+  #   scripts/download_hat_weights.py
+  #   hf download numz/SeedVR2_comfyUI seedvr2_ema_7b_fp16.safetensors \
+  #     seedvr2_ema_3b_fp16.safetensors ema_vae_fp16.safetensors
+  # memory_gb and --max-megapixels are ESTIMATES, not measured yet.
+  - name: hat-l
+    source: ~/.local/share/mlx/upscalers/hat-l
+    backend: hat
+    memory_gb: 8
+    lazy: true
+    extra_args: ["--max-megapixels", "64"]
+
+  - name: seedvr2-7b
+    source: seedvr2-7b
+    backend: seedvr2
+    memory_gb: 45
+    lazy: true
+    extra_args: ["--max-megapixels", "4.5"]
+
+  - name: seedvr2-3b                       # for comparison with 7b
+    source: seedvr2-3b
+    backend: seedvr2
+    memory_gb: 30
+    lazy: true
+    extra_args: ["--max-megapixels", "4.5"]

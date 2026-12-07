@@ -62,7 +62,7 @@ class SeedVR2Engine:
 
 
 def main() -> None:
-    parser = core.build_parser("mlx SeedVR2 upscaling server", max_megapixels=4.5)
+    parser = core.build_parser("mlx SeedVR2 upscaling server", max_megapixels=16)
     parser.add_argument("--cache-limit-gb", type=float, default=8, help="Cap of the MLX buffer cache in GiB")
     args = parser.parse_args()
 

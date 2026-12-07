@@ -485,6 +485,19 @@ pack `lbouaraba/comfyui-krea2edit` v2.0.0:
   `MLX_IMAGE_ENV=... pytest tests/test_krea2_edit_env.py` (tiny random model: with the source masked out the edit forward
   equals the stock one) and the opt-in real-weights tests there (`MLX_KREA2_REAL=1 MLX_SLIDER_FILES=<both files>`).
 
+**Upscaling (`seedvr2`, `hat`; `POST /v1/images/upscale`)** - fidelity to the original comes first; no generative editors.
+- `_upscale_io.py` carries ICC, EXIF, DPI, grayscale and alpha around the model and refuses 16 bit / CMYK / animation;
+  whatever is dropped goes into the response's `notes`. Colours are never converted.
+- SeedVR2: mflux would round to even sizes and pad with black. The wrapper resizes to the exact target, repeats edge
+  pixels to the 16 grid and calls mflux at factor 1; `tests/test_mflux_image_env.py` checks mflux then does nothing.
+  Only the VAE is tiled, yet memory grows slowly (7B: 31 GB at 4 MP, 36 GB at 16 MP). Above 16 MP is untested.
+  On a first look (one photo) SeedVR2 adds texture and removes grain, 7B more than 3B; HAT-L stays closest.
+- HAT-L: `weights_only` load after a SHA256 check; tiled 256/32 on the 16 px window grid (tiled vs one pass: 99.9th
+  percentile under 0.3 grey levels). ~46 s per input megapixel, so 2x to 64 MP takes roughly 12 minutes (estimate).
+- Checks: `tests/test_upscale_env.py` (real HAT-L), `tests/test_upscale_live.py` (running router),
+  `scripts/measure_upscale.py` (memory, after a pin bump).
+- A non-SSE request longer than 90 s runs without the router's keep-awake (true for all image backends).
+
 **Gemma 4 repetition collapse** — separate structural bug triggered by large system prompts (>10K chars) or many tool definitions (>5-6). Not fixable with `repetition_penalty`. Gemma is excluded from opencode; use via Pi harness or direct curl.
 
 **Qwen3 tool-call parser (AutoToolParser cross-contamination)** — Without `--enable-auto-tool-choice --tool-call-parser qwen`, vllm-mlx falls back to `AutoToolParser("auto")` which tries the Gemma4 format (`<|tool_call>`) *first*. When qwen3.6-moe occasionally generates `<|tool_call>` format (4-bit quantization artifact), the Gemma4 parser fires and fails silently — the tool call content is suppressed, Pi sees the stream end without a `finish_reason`, and reports "output stopped". **Fix**: all Qwen models have `--enable-auto-tool-choice --tool-call-parser qwen` in `extra_args`, which uses `QwenToolParser` directly. The router also normalizes `<|tool_call>` → `<tool_call>` / `<tool_call|>` → `</tool_call>` in assistant message history for non-multimodal models, breaking the feedback loop where Pi stores the malformed content and the model imitates the wrong format.

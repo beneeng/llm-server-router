@@ -272,7 +272,8 @@ echo '{"model":"hat-l","scale":4,"images":["'$IMG'"]}' | curl -s http://localhos
 - Response `data[0]`: `b64_json` (PNG), `width`, `height`, `source_width`, `source_height`, `notes`.
 - EXIF orientation applied; other EXIF, DPI, ICC (no colour conversion), grayscale and alpha (Lanczos) are kept.
   `notes` lists what was not (e.g. XMP, an HDR gain map).
-- 400: unknown fields, 16-bit / CMYK / animated input, output above the model's megapixel limit.
+- 400: unknown fields, 16-bit / CMYK / animated input, output above the model's megapixel limit
+  (example config: hat 64 MP, seedvr2 16 MP).
 - `?sse=true` for progress (per tile on hat; seedvr2 has a single step).
 
 ## Video generation (asynchronous jobs)

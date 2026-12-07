@@ -926,24 +926,25 @@ models:
   #   scripts/download_hat_weights.py
   #   hf download numz/SeedVR2_comfyUI seedvr2_ema_7b_fp16.safetensors \
   #     seedvr2_ema_3b_fp16.safetensors ema_vae_fp16.safetensors
-  # memory_gb and --max-megapixels are ESTIMATES, not measured yet.
+  # memory_gb is measured (scripts/measure_upscale.py, M5 Max) up to --max-megapixels;
+  # larger outputs are untested.
   - name: hat-l
     source: ~/.local/share/mlx/upscalers/hat-l
     backend: hat
-    memory_gb: 8
+    memory_gb: 10  # measured peak 8.8 GB at 64 MP (6-7 GB up to 24 MP)
     lazy: true
     extra_args: ["--max-megapixels", "64"]
 
   - name: seedvr2-7b
     source: seedvr2-7b
     backend: seedvr2
-    memory_gb: 45
+    memory_gb: 38  # peak 36 GB at 16 MP, 31 GB up to 4 MP; ~8 s per MP
     lazy: true
-    extra_args: ["--max-megapixels", "4.5"]
+    extra_args: ["--max-megapixels", "16"]
 
   - name: seedvr2-3b                       # for comparison with 7b
     source: seedvr2-3b
     backend: seedvr2
-    memory_gb: 30
+    memory_gb: 29  # peak 27.5 GB at 16 MP, 23 GB up to 8 MP
     lazy: true
-    extra_args: ["--max-megapixels", "4.5"]
+    extra_args: ["--max-megapixels", "16"]

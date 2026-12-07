@@ -110,6 +110,24 @@ for family, path in (
         "missing": sorted(set(spec.transformers) - declared),
         "targets": len(cls(spec.mapping).get_mapping()),
     }
+
+# SeedVR2: the wrapper relies on mflux's preprocessing doing nothing at factor 1.
+import tempfile
+import numpy as np
+from PIL import Image
+from mflux.models.seedvr2.variants.upscale.seedvr2 import SeedVR2
+from mflux.models.seedvr2.variants.upscale.seedvr2_util import SeedVR2Util
+pixels = np.random.default_rng(0).integers(0, 256, (80, 112, 3), np.uint8)
+with tempfile.NamedTemporaryFile(suffix=".png") as tmp:
+    Image.fromarray(pixels).save(tmp, format="PNG")
+    tmp.flush()
+    processed, true_h, true_w = SeedVR2Util.preprocess_image(tmp.name, resolution=80)
+back = np.array((processed[0].transpose(1, 2, 0) + 1) * 127.5)
+report["seedvr2"] = {
+    "generate": params(SeedVR2.generate_image), "init": params(SeedVR2.__init__),
+    "shape": [true_h, true_w, *processed.shape], "max_diff": float(np.abs(back - pixels).max()),
+    "aliases": {a: ModelConfig.from_name(a).model_name for a in ("seedvr2-3b", "seedvr2-7b")},
+}
 print(json.dumps(report))
 """
 
@@ -124,7 +142,7 @@ def report() -> dict:
 
 def test_installed_mflux_is_the_pin(report):
     assert f"mflux=={report['version']}" == MFLUX_PIN
-    for name in ("mflux", "mflux2", "mflux-ideogram", "krea2", "moss-image", "qwen-image-21", "flux3-klein"):
+    for name in ("mflux", "mflux2", "mflux-ideogram", "krea2", "moss-image", "qwen-image-21", "flux3-klein", "seedvr2"):
         assert MFLUX_PIN in BACKENDS[name].packages
 
 
@@ -200,3 +218,12 @@ def test_loader_internals_used_by_the_slider_bank(report):
 def test_slider_families_match_the_model_classes(report):
     for path, model in report["slider_models"].items():
         assert model["missing"] == [] and model["targets"] > 0, path
+
+
+def test_seedvr2_preprocessing_is_a_no_op_at_factor_1(report):
+    r = report["seedvr2"]
+    assert r["shape"] == [80, 112, 1, 3, 80, 112]   # no resize, no padding
+    assert r["max_diff"] < 0.01
+    assert {"seed", "image_path", "resolution"} <= set(r["generate"])
+    assert "model_config" in r["init"]
+    assert r["aliases"] == {"seedvr2-3b": "numz/SeedVR2_comfyUI", "seedvr2-7b": "numz/SeedVR2_comfyUI"}

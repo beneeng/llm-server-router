@@ -759,6 +759,60 @@ paths:
         "500":
           $ref: "#/components/responses/ApiError"
 
+  # ───────────────────── Image: Upscaling (seedvr2, hat) ─────────────────────
+
+  /v1/images/upscale:
+    post:
+      operationId: createImageUpscale
+      summary: Upscale one image, keeping it faithful to the original (seedvr2, hat)
+      description: >
+        No prompt. Give exactly one of `scale` and `short_edge`; the output is
+        `round(width * scale) x round(height * scale)` of the upright source
+        (with `short_edge` the shorter side is exactly that).  hat (HAT-L,
+        classical super-resolution) does `scale` 2 or 4 only and takes no
+        `seed`.  seedvr2 does any factor from 1 to 8.
+
+        Input: PNG, JPEG or WebP, at least 16 px per side.  400 for 16-bit,
+        CMYK and animated images, unknown fields, and outputs above the model's
+        megapixel limit.  Output: always PNG.  EXIF orientation is applied; the
+        other EXIF data, DPI and the ICC profile are kept (pixel values are not
+        converted); grayscale stays grayscale; alpha is resampled with Lanczos.
+        What could not be carried over is listed in `notes`.
+
+        SSE streaming via `?sse=true` (`progress` per tile on hat, `done`,
+        `error`).  A client disconnect stops the work between tiles.
+      x-sse-supported: true
+      parameters:
+        - name: sse
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Enable SSE progress streaming
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageUpscaleRequest"
+      responses:
+        "200":
+          description: The upscaled image
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageUpscaleResponse"
+            text/event-stream:
+              description: SSE stream (when ?sse=true)
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+        "503":
+          $ref: "#/components/responses/ApiError"
+
   # ─────────────────────────────── Video jobs ───────────────────────────────
 
   /v1/videos:
@@ -1822,6 +1876,70 @@ components:
                 description: >
                   Prompt used (may differ from input, e.g. by appended slider
                   or toggle triggers)
+      required:
+        - created
+        - data
+
+    ImageUpscaleRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        model:
+          type: string
+          example: hat-l
+        images:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            type: string
+            description: Base64-encoded PNG, JPEG or WebP
+        scale:
+          type: number
+          minimum: 1
+          maximum: 8
+          description: Factor; hat accepts only 2 and 4
+        short_edge:
+          type: integer
+          description: Target length of the shorter side (seedvr2)
+        seed:
+          type: integer
+          default: 42
+          description: seedvr2 only
+        response_format:
+          type: string
+          enum: [b64_json]
+      required:
+        - model
+        - images
+
+    ImageUpscaleResponse:
+      type: object
+      properties:
+        created:
+          type: integer
+        data:
+          type: array
+          description: One entry (empty if the client disconnected)
+          items:
+            type: object
+            properties:
+              b64_json:
+                type: string
+                description: Base64-encoded PNG
+              width:
+                type: integer
+              height:
+                type: integer
+              source_width:
+                type: integer
+              source_height:
+                type: integer
+              notes:
+                type: array
+                description: Anything about the source that was changed or not carried over
+                items:
+                  type: string
       required:
         - created
         - data

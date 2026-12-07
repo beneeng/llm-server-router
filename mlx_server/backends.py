@@ -494,7 +494,31 @@ class Flux3KleinBackend(Backend):
     modalities = frozenset({"image"})
 
 
+class SeedVR2Backend(Backend):
+    """SeedVR2 3B/7B upscaling via mflux (shared image venv): /v1/images/upscale."""
+
+    name = "seedvr2"
+    env = "image"
+    packages = _MFLUX_PACKAGES
+    wrapper = "seedvr2_wrapper.py"
+    modalities = frozenset({"image"})
+
+
+class HatBackend(Backend):
+    """HAT-L super-resolution via spandrel on PyTorch/MPS (isolated `upscale` venv).
+
+    `source` is the directory with the weights (scripts/download_hat_weights.py).
+    """
+
+    name = "hat"
+    env = "upscale"
+    packages = ("torch==2.15.0", "torchvision==0.29.2", "spandrel==0.4.2", "numpy", "pillow",
+                "fastapi", "uvicorn[standard]", "pydantic")
+    wrapper = "hat_wrapper.py"
+    modalities = frozenset({"image"})
+
+
 BACKENDS: dict[str, Backend] = {
     b.name: b
-    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), Flux3KleinBackend(), MlxGen(), Ltx(), Bernini(), H3())
+    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), Flux3KleinBackend(), SeedVR2Backend(), HatBackend(), MlxGen(), Ltx(), Bernini(), H3())
 }

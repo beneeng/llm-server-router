@@ -67,7 +67,7 @@ from pydantic import BaseModel
 from _mflux_sliders import (
     Slider, SliderBank, SliderFamily, SliderLoadError, SliderRequestError, add_sliders_argument, prepare,
 )
-from _wrapper_base import add_health, base_parser, serve
+from _wrapper_base import add_health, base_parser, error_response, log_rejection, serve
 
 # Family-specific request fields. A family lists the ones its generate_image
 # accepts in FamilySpec.extra_fields; the rest are rejected when set.
@@ -215,16 +215,6 @@ def set_cache_limit(gigabytes: float) -> None:
     import mlx.core as mx
 
     mx.set_cache_limit(int(gigabytes * 2**30))
-
-
-def log_rejection(label: str, status: int, message: str) -> None:
-    """The access log only has the status; the model log must also say why."""
-    print(f"[{label}] error {status}: {message}", flush=True)
-
-
-def error_response(status: int, message: str) -> JSONResponse:
-    kind = "invalid_request_error" if status < 500 else "server_error"
-    return JSONResponse({"error": {"message": message, "type": kind}}, status_code=status)
 
 
 class BlackImageError(RuntimeError):

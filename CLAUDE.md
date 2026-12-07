@@ -2,6 +2,10 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Git
+
+Always work and commit directly on `main`. No feature branches; if commits ended up on one, bring them all to `main`.
+
 ## Install / reinstall
 
 ```bash
@@ -23,12 +27,13 @@ first model start** — no manual step is required. To pre-warm them explicitly:
 ```bash
 mlx install audio   # creates ~/.local/share/mlx/venvs/audio/ + installs mlx-audio
 mlx install image   # creates ~/.local/share/mlx/venvs/image/ + installs mflux
+mlx install upscale # creates ~/.local/share/mlx/venvs/upscale/ + installs torch + spandrel (HAT-L)
 mlx install zoo     # creates ~/.local/share/mlx/venvs/zoo/ + installs unsloth-zoo (pins mlx-vlm 0.7.12)
 mlx install mtplx   # creates ~/.local/share/mlx/venvs/mtplx/ + installs mtplx (pinned)
 mlx install omlx    # creates ~/.local/share/mlx/venvs/omlx/ + builds oMLX (pinned git commit) with its Metal kernels
 mlx install --all   # provisions every optional backend env
 ```
-The install target is a backend **env** name (`audio`, `image`, `zoo`, `mtplx`, `omlx`); the package
+The install target is a backend **env** name (`audio`, `image`, `upscale`, `zoo`, `mtplx`, `omlx`); the package
 lists are derived from `backends.BACKENDS`, not hardcoded in the CLI.
 
 Do NOT add `mflux` or `mlx-audio` to `pyproject.toml` — they will break `uv sync`.
@@ -124,6 +129,8 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `mlx-vlm-embedding` | `mlx_vlm_wrapper.py` (started with `--embedding-model`) | `main` (tool venv) |
 | `mtplx` | none (`mtplx serve` is launched directly) | `mtplx` → `~/.local/share/mlx/venvs/mtplx/` |
 | `omlx` | none (`omlx serve` is launched directly) | `omlx` → `~/.local/share/mlx/venvs/omlx/` |
+| `seedvr2` (upscaling) | `seedvr2_wrapper.py` (core: `_upscale_app.py`, `_upscale_io.py`) | `image` → `~/.local/share/mlx/venvs/image/` |
+| `hat` (upscaling) | `hat_wrapper.py` (core: `_upscale_app.py`, `_upscale_io.py`) | `upscale` → `~/.local/share/mlx/venvs/upscale/` |
 | `mlxgen` (video) | none (job: `mlxgen-generate-wan`) | `mlxgen` → `~/.local/share/mlx/venvs/mlxgen/` |
 | `ltx` (video) | none (job: `ltx-2-mlx`) | `ltx` → `~/.local/share/mlx/venvs/ltx/` |
 | `bernini` (video) | job: `video/engines/bernini_main.py` | `bernini` → `~/.local/share/mlx/venvs/bernini/` |

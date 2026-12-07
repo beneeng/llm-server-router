@@ -13,6 +13,7 @@ from collections.abc import Callable
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 
 def base_parser(description: str) -> argparse.ArgumentParser:
@@ -33,6 +34,16 @@ def add_health(app: FastAPI, info: Callable[[], dict]) -> None:
     @app.get("/")
     def health() -> dict:
         return info()
+
+
+def log_rejection(label: str, status: int, message: str) -> None:
+    """The access log only has the status; the model log must also say why."""
+    print(f"[{label}] error {status}: {message}", flush=True)
+
+
+def error_response(status: int, message: str) -> JSONResponse:
+    kind = "invalid_request_error" if status < 500 else "server_error"
+    return JSONResponse({"error": {"message": message, "type": kind}}, status_code=status)
 
 
 def serve(app: FastAPI, host: str, port: int) -> None:

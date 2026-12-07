@@ -23,7 +23,7 @@ def test_registry_keys():
     assert set(BACKENDS) == {
         "mlx-lm", "mlx-vlm", "mlx-vlm-dsv4", "mlx-vlm-zoo", "mlx-vlm-embedding",
         "mtplx", "omlx", "mlx-audio", "mflux", "mflux2", "mflux-ideogram",
-        "krea2", "moss-image", "qwen-image-21", "flux3-klein",
+        "krea2", "moss-image", "qwen-image-21", "flux3-klein", "seedvr2", "hat",
         "mlxgen", "ltx", "bernini", "h3",
     }
 

@@ -257,6 +257,24 @@ curl -X POST http://localhost:6300/v1/images/generations \
 
 Images are generated one after another with seeds seed, seed+1, ... With `?sse=true`, progress events count steps across all N images; the done event contains all N images. mflux2 batches **cannot be aborted mid-generation**; krea2/moss-image/qwen-image-21/flux3-klein stop on client disconnect.
 
+## Upscaling (`backend: seedvr2`, `backend: hat`)
+
+Faithful upscaling of one image, no prompt. `hat-l` (HAT-L, classical super-resolution) does 2x and 4x and does not
+invent texture; `seedvr2-7b` / `seedvr2-3b` (one-step restoration) take any factor and can add detail.
+
+```bash
+IMG=$(base64 -i photo.png)
+echo '{"model":"hat-l","scale":4,"images":["'$IMG'"]}' | curl -s http://localhost:6300/v1/images/upscale \
+  -H "Content-Type: application/json" -d @- | jq -r '.data[0].b64_json' | base64 -d > photo-4x.png
+```
+
+- Exactly one of `scale` (1-8; hat: 2 or 4) and `short_edge` (seedvr2). `seed` (default 42) is seedvr2 only.
+- Response `data[0]`: `b64_json` (PNG), `width`, `height`, `source_width`, `source_height`, `notes`.
+- EXIF orientation applied; other EXIF, DPI, ICC (no colour conversion), grayscale and alpha (Lanczos) are kept.
+  `notes` lists what was not (e.g. XMP, an HDR gain map).
+- 400: unknown fields, 16-bit / CMYK / animated input, output above the model's megapixel limit.
+- `?sse=true` for progress (per tile on hat; seedvr2 has a single step).
+
 ## Video generation (asynchronous jobs)
 
 OpenAI Videos shape; extension field names as in vLLM-Omni; `last_frame`, `strength`, `mode` are ours.

@@ -393,7 +393,7 @@ async def proxy(path: str, request: Request) -> Response:
             return Response(
                 content=resp.content,
                 status_code=resp.status_code,
-                headers=dict(resp.headers),
+                headers=_reply_headers(resp.headers),
             )
         except (httpx.ConnectError, httpx.TimeoutException):
             _count(model_name, error=True)
@@ -409,6 +409,21 @@ async def proxy(path: str, request: Request) -> Response:
             )
         finally:
             _mark_idle_once()
+
+
+# Headers of a backend reply that describe how its bytes travelled, not what they are.
+# The router sends the decoded body again with its own framing: a backend's
+# `transfer-encoding: chunked` next to the router's content-length is rejected by
+# Node's undici, `content-encoding` would mislabel the already decoded body, and
+# date/server would be doubled by uvicorn's own.
+_NOT_FORWARDED = frozenset({
+    "transfer-encoding", "content-length", "content-encoding", "connection", "keep-alive",
+    "proxy-authenticate", "proxy-authorization", "te", "trailer", "upgrade", "date", "server",
+})
+
+
+def _reply_headers(headers: httpx.Headers) -> dict[str, str]:
+    return {k: v for k, v in headers.items() if k.lower() not in _NOT_FORWARDED}
 
 
 app.router.add_api_route(

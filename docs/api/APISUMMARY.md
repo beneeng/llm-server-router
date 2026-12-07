@@ -384,6 +384,11 @@ Caller values take precedence.
 | 500 | Image generation failed, e.g. a configured slider file cannot be used, or (krea2, moss-image, qwen-image-21, flux3-klein) the result is pure black, a numerical failure (SSE: `error` event) |
 | 503 | Backend failed to start or died during the request (stopped, evicted, crashed). A running stream ends with a `type: "error"` event (`error.type: service_unavailable`) and `[DONE]`; also a `may_evict: false` model that does not fit in memory (nothing is evicted for it) |
 
+Non-streaming replies are the backend's decoded body with the router's own framing: the backend's
+`transfer-encoding`, `content-length`, `content-encoding`, `connection`, `keep-alive`, `date` and `server`
+headers are not forwarded (a chunked reply next to a content-length is rejected by Node clients); all
+other backend headers are.
+
 ## For the complete spec
 
 Read `docs/api/openapi.yaml` — it covers every endpoint, schema, and edge case.

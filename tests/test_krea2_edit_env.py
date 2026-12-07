@@ -48,6 +48,29 @@ def test_edit_forward(report, check):
     assert report[check] == "ok", report[check]
 
 
+_WEIGHTS_ROOT_SCRIPT = """
+import sys, types
+sys.path.insert(0, sys.argv[1])
+from _mflux_krea2_model import Krea2Unified
+model = types.SimpleNamespace(_model_path=None, model_config=types.SimpleNamespace(model_name="krea/Krea-2-Raw"))
+print(Krea2Unified._weights_root(model))
+"""
+
+
+def test_grounder_weights_are_found_in_a_cache_without_refs_main(tmp_path):
+    """A download pinned to a commit leaves no refs/main; the first edit then failed offline."""
+    snapshot = tmp_path / "models--krea--Krea-2-Raw" / "snapshots" / "6b0ece7fffb640c5e3bcbe0a7f10f66b8e60a603"  # mflux pins this commit
+    for name in ("text_encoder/model.safetensors", "tokenizer/tokenizer.json"):
+        (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
+        (snapshot / name).touch()
+    python = Path(_ENV).expanduser() / "bin" / "python"
+    out = subprocess.run([str(python), "-B", "-c", _WEIGHTS_ROOT_SCRIPT, str(_ROOT / "mlx_server")],
+                         capture_output=True, text=True,
+                         env={**os.environ, "HF_HUB_CACHE": str(tmp_path), "HF_HUB_OFFLINE": "1"})
+    assert out.returncode == 0, out.stderr[-4000:]
+    assert Path(out.stdout.strip().splitlines()[-1]) == snapshot
+
+
 # ── real weights (opt-in, minutes, ~35 GB RAM) ───────────────────────────────
 #   MLX_KREA2_REAL=1 [MLX_SLIDER_FILES=a.safetensors:b.safetensors] MLX_IMAGE_ENV=... pytest tests/test_krea2_edit_env.py
 # Needs krea/Krea-2-Turbo in the HF cache.

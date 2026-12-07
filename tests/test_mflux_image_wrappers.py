@@ -599,3 +599,15 @@ def test_memory_line_names_active_cache_and_peak(monkeypatch, capsys):
 
     assert capsys.readouterr().out == "[krea2] memory: active=30.0G cache=16.0G peak=52.0G\n"
     assert calls == ["reset"]  # the next line's peak is that request's own
+
+
+@pytest.mark.parametrize("body, status, reason", [
+    ({"prompt": "p", "sliders": {"nope": 1}}, 400, "this model has no sliders"),
+    ({"prompt": "p", "steps": "many"}, 422, "steps: "),
+])
+def test_rejections_say_why_in_response_and_log(capsys, body, status, reason):
+    resp = _client("krea2", FakeModel()).post("/v1/images/generations", json=body)
+
+    assert resp.status_code == status
+    assert reason in resp.json()["error"]["message"]
+    assert f"[krea2] error {status}: " in capsys.readouterr().out

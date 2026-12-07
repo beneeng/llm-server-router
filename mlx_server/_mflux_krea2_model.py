@@ -228,9 +228,10 @@ class Krea2Unified(Krea2):
         """The model directory holding `text_encoder/` and `tokenizer/`."""
         if self._model_path:
             return Path(self._model_path).expanduser().resolve()
-        from huggingface_hub import snapshot_download
-        return Path(snapshot_download(self.model_config.model_name, allow_patterns=["text_encoder/*", "tokenizer/*"],
-                                      local_files_only=True))
+        # mflux's own resolution, as for the model weights: huggingface_hub needs refs/main to find a
+        # cached snapshot offline, which a download pinned to a commit does not write.
+        from mflux.models.common.resolution.path_resolution import PathResolution
+        return PathResolution.resolve(self.model_config.model_name, ["text_encoder/*.safetensors", "tokenizer/*"])
 
 
 def _flatten_alpha(im: Image.Image) -> Image.Image:

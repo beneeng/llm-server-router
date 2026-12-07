@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -214,6 +215,11 @@ def set_cache_limit(gigabytes: float) -> None:
     import mlx.core as mx
 
     mx.set_cache_limit(int(gigabytes * 2**30))
+
+
+def log_rejection(label: str, status: int, message: str) -> None:
+    """The access log only has the status; the model log must also say why."""
+    print(f"[{label}] error {status}: {message}", flush=True)
 
 
 def error_response(status: int, message: str) -> JSONResponse:
@@ -429,6 +435,15 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
     if bank is None and sliders:
         bank = SliderBank(model, sliders, spec.slider_family)
     app = FastAPI()
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_body(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # Wrong JSON types: same error shape (and log line) as every other rejection.
+        message = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc'] if p != 'body') or 'body'}: {e['msg']}" for e in exc.errors())
+        log_rejection(spec.label, 422, message)
+        return error_response(422, message)
+
     add_health(app, lambda: {"model": source, "backend": spec.label, "status": "ok"})
 
     def _reset_callbacks() -> None:
@@ -466,11 +481,15 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
                 return
             await asyncio.sleep(0.3)
 
+    def _fail(status: int, message: str) -> JSONResponse:
+        log_rejection(spec.label, status, message)
+        return error_response(status, message)
+
     async def _handle(req: ImageGenRequest, http_req: Request, sse: bool, edit_endpoint: bool):
         try:
             job = _Job(spec, req, edit_endpoint, sliders)
         except BadRequest as e:
-            return error_response(400, str(e))
+            return _fail(400, str(e))
         print(
             f"[{spec.label}] {'edit' if req.images else 'generate'}{'(sse)' if sse else ''}:"
             f" prompt={job.prompt!r:.80} n={req.n} seeds={job.seeds[0]}..{job.seeds[-1]}"
@@ -487,10 +506,10 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
             try:
                 results = await task
             except BadRequest as e:
-                return error_response(400, str(e))
+                return _fail(400, str(e))
             except (SliderLoadError, BlackImageError) as e:
                 traceback.print_exc()
-                return error_response(500, str(e))
+                return _fail(500, str(e))
             finally:
                 watcher.cancel()
             if results is None:
@@ -518,9 +537,11 @@ def create_app(spec: FamilySpec, model: Any, executor: concurrent.futures.Execut
                     results = await task
                 except BadRequest as e:
                     message = str(e)
+                    log_rejection(spec.label, 400, message)
                 except Exception as e:
                     traceback.print_exc()
                     message = f"generation failed: {e}"
+                    log_rejection(spec.label, 500, message)
                 else:
                     if results is None:
                         message = "generation aborted"

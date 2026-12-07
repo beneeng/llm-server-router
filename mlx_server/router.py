@@ -34,6 +34,29 @@ def _has_non_text_content(body: dict) -> bool:
     return False
 
 
+def _error_message(raw: bytes) -> str:
+    """The human-readable reason in a backend's error body, whatever its shape."""
+    text = raw.decode(errors="replace")
+    try:
+        body = json.loads(text)
+        detail = body.get("error") or body.get("detail") or text
+    except (ValueError, AttributeError):
+        return text
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail
+    return detail if isinstance(detail, str) else json.dumps(detail)
+
+
+def _sse_error(message: str, kind: str, code: int | None = None) -> bytes:
+    """One SSE error event for both client kinds: `error.message` (OpenAI chat) and
+    `type: "error"` + `message` (the image stream's own error event)."""
+    error: dict = {"message": message, "type": kind}
+    if code is not None:
+        error["code"] = code
+    event = json.dumps({"type": "error", "message": message, "error": error})
+    return f"data: {event}\n\ndata: [DONE]\n\n".encode()
+
+
 def _backend_unavailable(model_name: str, port: int) -> JSONResponse:
     return JSONResponse(
         status_code=503,
@@ -220,6 +243,7 @@ async def proxy(path: str, request: Request) -> Response:
     if model_cfg.modality == "image" and isinstance(body, dict):
         for field in ("sliders", "toggles"):
             if body.get(field) not in (None, {}) and not getattr(model_cfg, field):
+                print(f"[router] error 400: model {model_name!r} has no {field}", flush=True)
                 return JSONResponse(
                     status_code=400,
                     content={"error": {
@@ -326,20 +350,14 @@ async def proxy(path: str, request: Request) -> Response:
                                 # the client sees it rather than "Stream ended without
                                 # finish_reason".
                                 raw = await resp.aread()
-                                try:
-                                    detail = json.loads(raw).get("error", raw.decode())
-                                except Exception:
-                                    detail = raw.decode()
-                                err = json.dumps({"error": {"message": str(detail), "type": "backend_error", "code": resp.status_code}})
-                                yield f"data: {err}\n\ndata: [DONE]\n\n".encode()
+                                yield _sse_error(_error_message(raw), "backend_error", resp.status_code)
                                 return
                             async for chunk in resp.aiter_bytes():
                                 _touch_keepawake()
                                 yield chunk
                     except httpx.ConnectError:
                         _count(model_name, error=True)
-                        err = json.dumps({"error": {"message": f"Backend for '{model_name}' died mid-stream", "type": "service_unavailable"}})
-                        yield f"data: {err}\n\ndata: [DONE]\n\n".encode()
+                        yield _sse_error(f"Backend for '{model_name}' died mid-stream", "service_unavailable")
             finally:
                 _mark_idle_once()
 

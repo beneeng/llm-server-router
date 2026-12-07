@@ -103,6 +103,11 @@ SSE events (each line: `data: <json>\n\n`):
 | done | `{"type":"done","created":N,"data":[{"b64_json":"...","revised_prompt":"..."}]}` | all |
 | error | `{"type":"error","message":"..."}` | all |
 
+A request rejected before generation starts also arrives this way under `?sse=true` (HTTP 200): the router adds
+`"error":{"message","type":"backend_error","code":400}` to the event, then sends `data: [DONE]`. Without SSE it is a
+JSON body `{"error":{"message","type"}}`. Image backends log the reason as `[<backend>] error <status>: <message>`;
+wrong JSON types are a 422 in the same shape.
+
 ### Slider and toggle LoRAs (mflux2, mflux-ideogram, krea2)
 
 ```bash

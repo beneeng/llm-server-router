@@ -8,6 +8,8 @@ Run with:
 """
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -89,3 +91,15 @@ def test_counting_failure_never_breaks_the_proxy(monkeypatch, tmp_path):
     resp = TestClient(router.app).post("/v1/chat/completions", json={"model": "small", "messages": []})
 
     assert resp.status_code == 200
+
+
+def test_stream_error_carries_the_backend_reason(monkeypatch, tmp_path):
+    _setup(monkeypatch, tmp_path, lambda req: httpx.Response(
+        200 if req.method == "HEAD" else 400,
+        json={"error": {"message": "unknown sliders: x", "type": "invalid_request_error"}}))
+
+    resp = TestClient(router.app).post("/v1/images/generations?sse=true", json={"model": "small"})
+
+    event = json.loads(resp.text.split("\n\n")[0].removeprefix("data: "))
+    assert event["type"] == "error" and event["message"] == "unknown sliders: x"
+    assert event["error"] == {"message": "unknown sliders: x", "type": "backend_error", "code": 400}

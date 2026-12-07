@@ -632,6 +632,12 @@ paths:
         - `{"type":"error","message":"..."}`:
           Error event (generation failed or aborted, or a validation
           error raised by mflux).
+          A request rejected before generation starts also arrives this
+          way (HTTP 200): the router adds
+          `"error":{"message","type":"backend_error","code":400}` to the
+          event and sends `data: [DONE]`.  Without SSE it is a JSON body
+          `{"error":{"message","type"}}`.  A body with wrong JSON types is a
+          422 in that shape (krea2, moss-image, qwen-image-21, flux3-klein).
 
         **Batch mode (n>1):**  Images are generated one after another
         with seeds seed, seed+1, ...  Progress events count steps across

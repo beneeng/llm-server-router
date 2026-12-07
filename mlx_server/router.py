@@ -350,6 +350,7 @@ async def proxy(path: str, request: Request) -> Response:
         # Client must live inside the generator — it would be closed by the time
         # Starlette starts iterating if we opened it in the outer scope.
         async def _stream_gen() -> AsyncGenerator[bytes, None]:
+            tail = b"\n\n"  # the last bytes sent: is the stream between two events?
             try:
                 async with httpx.AsyncClient(timeout=None) as client:
                     try:
@@ -367,9 +368,14 @@ async def proxy(path: str, request: Request) -> Response:
                                 yield _sse_error(_error_message(raw), "backend_error", resp.status_code)
                                 return
                             async for chunk in resp.aiter_bytes():
+                                tail = (tail + chunk)[-2:]
                                 yield chunk
-                    except httpx.ConnectError:
+                    except httpx.TransportError:
+                        # Stopped, evicted or crashed. Without an event the client
+                        # would only see its connection break off.
                         _count(model_name, error=True)
+                        if tail != b"\n\n":
+                            yield b"\n\n"  # close the half-sent event
                         yield _sse_error(f"Backend for '{model_name}' died mid-stream", "service_unavailable")
             finally:
                 _mark_idle_once()
@@ -392,6 +398,15 @@ async def proxy(path: str, request: Request) -> Response:
         except (httpx.ConnectError, httpx.TimeoutException):
             _count(model_name, error=True)
             return _backend_unavailable(model_name, model_cfg.port)
+        except httpx.TransportError:
+            _count(model_name, error=True)
+            return JSONResponse(
+                status_code=503,
+                content={"error": {
+                    "message": f"Backend for '{model_name}' died during the request",
+                    "type": "service_unavailable",
+                }},
+            )
         finally:
             _mark_idle_once()
 

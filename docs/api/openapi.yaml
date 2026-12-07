@@ -122,12 +122,16 @@ paths:
         - 400: image content sent to text-only model
         - 400: `model` is a video model (use `/v1/videos`)
         - 404: `model` does not match any configured alias
-        - 503: backend failed to start or is unreachable
+        - 503: backend failed to start, is unreachable or died during the
+          request (`service_unavailable`)
 
       **Streaming:**  When the request body contains `"stream": true`,
       or the query contains `?sse=true`, the response is returned as
       `text/event-stream`.  The proxy streams bytes verbatim from the
-      backend.
+      backend.  If the backend dies mid-stream (stopped, evicted,
+      crashed), the stream ends with
+      `{"type":"error","message":"...","error":{"message":"...","type":"service_unavailable"}}`
+      and `data: [DONE]`.
 
       **Backend URL resolution:**  `http://127.0.0.1:<port>/<path>`
       where `<port>` is the model's assigned port (auto-allocated

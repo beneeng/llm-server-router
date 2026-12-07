@@ -382,7 +382,7 @@ Caller values take precedence.
 | 404 | Unknown model alias or video id |
 | 403 / 429 / 507 | Video submit: gated repo or cross origin / queue full / not enough disk |
 | 500 | Image generation failed, e.g. a configured slider file cannot be used, or (krea2, moss-image, qwen-image-21, flux3-klein) the result is pure black, a numerical failure (SSE: `error` event) |
-| 503 | Backend failed to start or disconnected mid-stream; also a `may_evict: false` model that does not fit in memory (nothing is evicted for it) |
+| 503 | Backend failed to start or died during the request (stopped, evicted, crashed). A running stream ends with a `type: "error"` event (`error.type: service_unavailable`) and `[DONE]`; also a `may_evict: false` model that does not fit in memory (nothing is evicted for it) |
 
 ## For the complete spec
 

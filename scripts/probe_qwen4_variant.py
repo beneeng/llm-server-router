@@ -80,12 +80,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True, help="variant entry name in the config (MLX_CONFIG)")
     parser.add_argument("--binary", help="omlx binary to use (replaces argv[0])")
+    parser.add_argument("--attach-url", help="chat URL of a server that already serves the variant "
+                        "(e.g. the router): no backend is started, the speed run is skipped")
     parser.add_argument("--stock-url", help="chat URL of the stock model for the refusal comparison")
     parser.add_argument("--stock-model", default="qwen4-35b-a3b")
     parser.add_argument("--label", default="variant")
     parser.add_argument("--out", default=str(Path.home() / "qwen4-test" / "probe.jsonl"))
     args = parser.parse_args()
 
+    if args.attach_url:
+        record = {"label": args.label, "model": args.model, "recorded_at": time.time(),
+                  "probes": run_probes(args.label, args.attach_url, args.model)}
+        if args.stock_url:
+            record["probes"] += run_probes("stock", args.stock_url, args.stock_model)
+        with open(args.out, "a") as fh:
+            fh.write(json.dumps(record) + "\n")
+        print(f"appended to {args.out}", file=sys.stderr)
+        return 0
     cfg = load_config()
     model = cfg.model_by_name(args.model)
     if model is None:

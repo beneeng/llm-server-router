@@ -343,6 +343,32 @@ models:
       repetition_penalty: 1.0
       max_tokens: 16384
 
+  # ── Qwen4-35B-A3B Heretic (uncensored) via oMLX ────────────────────────────
+  # dsif2012/Qwen4-35B-A3B-Heretic-oQ4e-mtp: oQ4e build of synthetic0x's Heretic
+  # abliteration of Qwen4-35B-A3B (a qwen4_moe port of Heretic; per the card KL 0.149
+  # to the stock model on BF16, refusals 3/64 without and 0/32 with thinking). The
+  # source has no MTP tensors, so the card's authors grafted Qwen's original MTP head
+  # (draft acceptance ~61 %). Same settings, memory and request behaviour as
+  # qwen4-35b-a3b above. Local, authorized use only; the card warns the model answers
+  # what the original declines. Pre-download:
+  #   hf download dsif2012/Qwen4-35B-A3B-Heretic-oQ4e-mtp
+  - name: qwen4-35b-a3b-uncensored
+    source: dsif2012/Qwen4-35B-A3B-Heretic-oQ4e-mtp
+    backend: omlx
+    thinking: true
+    lazy: true
+    memory_gb: 32
+    omlx_settings:
+      trust_remote_code: true
+      mtp_enabled: true
+      qwen4_ple_ssd_offload: true
+    defaults:
+      temperature: 1.0
+      top_p: 0.95
+      top_k: 20
+      repetition_penalty: 1.0
+      max_tokens: 16384
+
   # ── Gemma 4 31B dense ──────────────────────────────────────────────────────
   # z-lab DFlash is NOT suitable here — it targets non-QAT google/gemma-4-31B-it.
   - name: gemma4-31b

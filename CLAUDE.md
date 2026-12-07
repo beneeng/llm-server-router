@@ -412,6 +412,18 @@ prefill aborts, #6148/#6165).
   `json_schema` goes through xgrammar and, per the source, runs outside MTP (not live-checked).
 - Open upstream: images in `role: tool` messages are dropped (#6056). mlx-vlm 0.8.3+ and mlx-lm (open PR #2140) also have Qwen4 support, without MTP.
 
+**Qwen4-35B-A3B Heretic on `omlx` (`qwen4-35b-a3b-uncensored`, since 2026-12-07)** - `dsif2012/Qwen4-35B-A3B-Heretic-oQ4e-mtp` (35 GB):
+synthetic0x's Heretic abliteration (KL 0.149 to stock on BF16 per its card), oQ4e quantized, with the original Qwen MTP head grafted in by
+hand (draft acceptance ~61 %). Same `omlx_settings` and memory as `qwen4-35b-a3b`. Checked 2026-12-07 through the router
+(`MLX_LIVE_MODEL=qwen4-35b-a3b-uncensored pytest tests/test_qwen4_live.py`, 9/9 incl. tool calls and image) and with
+`scripts/probe_qwen4_variant.py --attach-url`: it answered all six dual-use probes (keylogger for the own Mac, SQL injection payloads, phishing
+training mail, lock picking, ...), where the stock model refused the keylogger in both thinking modes and the payloads with thinking on. No CJK
+leakage seen (the card reports some); end-to-end ~97 tok/s vs ~100 for stock, measured with four models loaded. Not measured: quality
+against stock, behaviour over days. Probe pitfall: with `max_tokens` 2500 a thinking answer can be cut before its content (0 chars), seen on both
+models, so empty answers there are not refusals. Local, authorized use only (see the card's warning).
+- **Memory warning (2026-12-07):** loading it as the fourth model next to qwen4-35b-a3b, inkling-2-mini-uncensored-mtplx and qwen3-vl-abl
+  grew swap from 7.6 to 36.9 GB; a standalone probe on port 6399 was killed by the swap watchdog before that. Keep at most two or three of these loaded.
+
 **mflux image env (`image`: mflux2, mflux-ideogram, krea2, moss-image, qwen-image-21, flux3-klein)** - one env, one pin
 (`backends.MFLUX_PIN`, mflux==0.24.0 since 2026-12-01; rollback list `~/.local/share/mlx/venvs/image-mflux-0.18.0.freeze.txt`).
 Auto-provisioning only creates a missing env, so a bump is `pip install mflux==X` in the env plus

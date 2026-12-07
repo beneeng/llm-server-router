@@ -325,6 +325,12 @@ def memory_cmd() -> None:
     except Exception:
         pass
 
+    from .memory import _pressure_level
+
+    swap = psutil.swap_memory()
+    level = {1: "normal", 2: "[yellow]warning[/yellow]", 4: "[red]critical[/red]"}.get(_pressure_level(), "?")
+    console.print(f"Kernel     : memory pressure {level}  |  swap {swap.used / 1e9:.1f} / {swap.total / 1e9:.1f} GB")
+
     if cap and total_gb > cap:
         console.print(f"[yellow]Over cap by {total_gb - cap:.2f} GB — eviction pending on next request[/yellow]")
     if free_gb < floor:

@@ -331,7 +331,7 @@ models:
     backend: omlx
     thinking: true
     lazy: true
-    memory_gb: 32  # peak 25.8 GB up to 24k context
+    memory_gb: 28  # measured: 22-24 GB loaded, peak 25.8 GB up to 24k context
     omlx_settings:
       trust_remote_code: true
       mtp_enabled: true
@@ -357,7 +357,7 @@ models:
     backend: omlx
     thinking: true
     lazy: true
-    memory_gb: 32
+    memory_gb: 28  # same build as qwen4-35b-a3b, measured 22.5 GB loaded
     omlx_settings:
       trust_remote_code: true
       mtp_enabled: true

@@ -223,6 +223,16 @@ not override an explicit lock or lid-close sleep.
 - A requesting model with `may_evict: false` skips eviction entirely: not running → cap and floor are checked and the start fails if either is exceeded; running → served as is. It remains an eviction candidate for others
 - Graceful eviction: the router calls `mark_busy`/`mark_idle` around each proxied request (including for the duration of a streaming response). An LRU victim that's currently busy is not killed immediately — eviction releases `MemoryManager._lock` and waits on that model's idle `asyncio.Event` for up to `ServerConfig.evict_wait_timeout_seconds` (default 300 s), then force-stops it anyway if it still hasn't gone idle. Idle candidates are always preferred over busy ones.
 - Polls the backend port for up to 120 s after starting (accommodates mflux's pre-startup model load)
+- **Memory pressure (since 2026-12-08)**: besides the cap and the free-RAM floor (both sums of footprints / `psutil.available`, which counts inactive
+  pages: it read 43 GB while swap was 95 % full) the kernel's own level (`kern.memorystatus_vm_pressure_level`, warning = 2) triggers eviction. In a
+  request check it stops at most one model (the level lags behind a stop) and never waits for a busy one; `MemoryManager.watch_pressure` (background task
+  in the router lifespan) stops the least recently used IDLE model after two consecutive warnings 15 s apart, then waits 60 s, and does nothing within
+  90 s of a model start. `mlx memory` shows the level and swap. Not covered: swap that is full from earlier (it does not shrink by itself), models
+  outside the router (e.g. a benchmark backend on port 6399), an idle timeout (deliberately not built).
+- **Last use survives restarts**: `~/.local/share/mlx/last_used.json` (epoch seconds per model, written at most once per second). A model with no record
+  counts as older than any with one, and among those the oldest process is stopped first (before: config order, which could stop the model in use).
+- The router's `mlx_server` loggers are configured at import (`router._configure_logging`); before that every info line ("Starting model", "Evicting") was
+  dropped. Look for them in `mlx logs`. Tests: `tests/test_memory.py`, `tests/test_router_logging.py`.
 
 ## Video generation (`mlx_server/video/`)
 

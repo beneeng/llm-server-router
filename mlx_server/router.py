@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+import sys
 from typing import AsyncGenerator
 
 import httpx
@@ -81,6 +83,39 @@ from .video.downloads import Hub
 from .video.reservations import job_reservations
 from .video.scheduler import Scheduler
 
+
+class _CurrentStderrHandler(logging.StreamHandler):
+    """Writes to whatever sys.stderr is at emit time (like logging.lastResort).
+
+    A handler that keeps the stream it was created with fails at interpreter exit
+    when a test runner has replaced and closed it.
+    """
+
+    def __init__(self) -> None:
+        logging.Handler.__init__(self)
+
+    @property
+    def stream(self):  # type: ignore[override]
+        return sys.stderr
+
+
+def _configure_logging() -> None:
+    """Make the router's own log lines (memory decisions above all) reach the log file.
+
+    Nothing configured logging for the `mlx_server` loggers, so every info line of the
+    memory manager ("Starting model", "Evicting") was dropped and only warnings showed.
+    """
+    log = logging.getLogger("mlx_server")
+    if not any(getattr(h, "_mlx_router", False) for h in log.handlers):
+        handler = _CurrentStderrHandler()
+        handler._mlx_router = True  # type: ignore[attr-defined]
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+
+_configure_logging()
+
 # Loaded once at startup; re-read the file on SIGHUP if you want hot reload.
 _cfg: ServerConfig | None = None
 _mem: MemoryManager | None = None
@@ -102,6 +137,7 @@ def _memory_manager() -> MemoryManager:
         _mem = MemoryManager(
             _config(),
             reservations=lambda: job_reservations(video_service.default_store()),
+            state_file=STATE_DIR / "last_used.json",
         )
         # Last look at a backend's per-request metrics before it is evicted.
         _mem.before_stop = lambda name: poll_model(_config(), _metrics_store(), name)
@@ -149,7 +185,10 @@ async def lifespan(app: FastAPI):
     video_loop = asyncio.create_task(video_service.run_scheduler(
         _video_scheduler(), mem, ttl_seconds=_config().video_ttl_hours * 3600,
     ))
+    # Stops an idle model when the kernel reports memory pressure between requests.
+    pressure_watch = asyncio.create_task(mem.watch_pressure())
     yield
+    pressure_watch.cancel()
     video_loop.cancel()
 
 

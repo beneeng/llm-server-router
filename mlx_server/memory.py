@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import ctypes.util
+import json
 import logging
 import sys
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Iterator
 
 import psutil
@@ -18,6 +20,21 @@ from .manager import _is_alive, _load_pids, _port_bound, start_model, stop_proce
 log = logging.getLogger(__name__)
 
 _STARTUP_GRACE_SECONDS = 60.0
+
+# macOS kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical. The kernel's
+# own verdict that the machine is short of memory, which the "available" figure is not
+# (it counts inactive pages, so it read 43 GB while the swap was 95 % full).
+_PRESSURE_WARN = 2
+# Pressure alone stops at most this many models per request: the level lags behind a
+# stop by seconds, so looping until it drops would take every idle model down.
+_PRESSURE_EVICTIONS_PER_CALL = 1
+# Background watch: look every INTERVAL seconds, act after SUSTAINED consecutive warnings,
+# then wait COOLDOWN before the next stop so the level can settle.
+_WATCH_INTERVAL_SECONDS = 15.0
+_WATCH_SUSTAINED = 2
+_WATCH_COOLDOWN_SECONDS = 60.0
+# A model that started this recently explains the pressure itself.
+_WATCH_START_GRACE_SECONDS = 90.0
 
 
 @dataclass(frozen=True)
@@ -78,6 +95,30 @@ def _available_memory_gb() -> float:
     return psutil.virtual_memory().available / (1024 ** 3)
 
 
+def _pressure_level() -> int:
+    """The kernel's memory pressure level (1 normal, 2 warning, 4 critical); 1 if unknown."""
+    if sys.platform != "darwin":
+        return 1
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "/usr/lib/libc.dylib")
+        value = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if libc.sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(value),
+                             ctypes.byref(size), None, ctypes.c_size_t(0)) == 0:
+            return int(value.value)
+    except Exception:
+        pass
+    return 1
+
+
+def _process_started(pid: int | None) -> float:
+    """When the process started (epoch seconds); 0 if it cannot be read."""
+    try:
+        return psutil.Process(pid).create_time() if pid else 0.0
+    except psutil.Error:
+        return 0.0
+
+
 def _total_model_rss_gb(cfg: ServerConfig) -> float:
     pids = _load_pids()
     total = 0
@@ -96,6 +137,7 @@ class MemoryManager:
         self,
         cfg: ServerConfig,
         reservations: Callable[[], list[Reservation]] = lambda: [],
+        state_file: Path | None = None,
     ) -> None:
         self._cfg = cfg
         # Video jobs holding memory. They are never evicted: every decision
@@ -110,6 +152,44 @@ class MemoryManager:
         # per-request metrics still held in the backend can be collected.
         # Best effort: a failing hook must never block an eviction.
         self.before_stop: Callable[[str], None] | None = None
+        # Last use per model as epoch seconds, kept across router restarts: without it
+        # a restart forgets who was used last and the config order decides who is stopped.
+        self._state_file = state_file
+        self._saved_at = 0.0
+        self._load_last_use()
+
+    def _load_last_use(self) -> None:
+        if self._state_file is None:
+            return
+        try:
+            saved = json.loads(self._state_file.read_text())
+        except (OSError, ValueError):
+            return
+        if not isinstance(saved, dict):
+            return
+        now_wall, now_mono = time.time(), time.monotonic()
+        known = {m.name for m in self._cfg.models}
+        times = {n: float(t) for n, t in saved.items()
+                 if n in known and isinstance(t, (int, float)) and t <= now_wall}
+        for name in sorted(times, key=times.get):  # oldest first = least recently used
+            self._lru[name] = now_mono - (now_wall - times[name])
+
+    def _save_last_use(self, force: bool = False) -> None:
+        """Write the use times; at most once per second, never allowed to fail a request."""
+        if self._state_file is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._saved_at < 1.0:
+            return
+        self._saved_at = now
+        wall = time.time()
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({n: wall - (now - t) for n, t in self._lru.items()}))
+            tmp.replace(self._state_file)
+        except OSError:
+            log.warning("Could not save the model use times to %s", self._state_file)
 
     async def ensure_model_ready(self, model_name: str) -> None:
         async with self._lock:
@@ -271,6 +351,7 @@ class MemoryManager:
     def _touch(self, name: str) -> None:
         self._lru[name] = time.monotonic()
         self._lru.move_to_end(name)
+        self._save_last_use()
 
     def _idle_event(self, name: str) -> asyncio.Event:
         ev = self._idle_events.get(name)
@@ -315,10 +396,8 @@ class MemoryManager:
         requesting_model: str,
         projected_additional_gb: float = 0.0,
     ) -> None:
-        no_cap = self._cfg.max_total_memory_gb is None
-        no_floor = self._cfg.min_free_memory_gb <= 0
-        if no_cap and no_floor:
-            return
+        loop = asyncio.get_running_loop()
+        pressure_evictions = 0
 
         while True:
             total_gb, available_gb = await self._usage()
@@ -331,10 +410,21 @@ class MemoryManager:
                 available_gb - projected_additional_gb < self._cfg.min_free_memory_gb
             )
 
-            if not over_cap and not under_floor:
+            # The kernel says the machine is short of memory although the sums above
+            # still fit (page cache, other apps, KV caches that grew after the start).
+            under_pressure = (
+                pressure_evictions < _PRESSURE_EVICTIONS_PER_CALL
+                and await loop.run_in_executor(None, _pressure_level) >= _PRESSURE_WARN
+            )
+            budget_hit = over_cap or under_floor
+
+            if not budget_hit and not under_pressure:
                 break
 
             victim = self._pick_lru_victim(requesting_model)
+            if victim is None and not budget_hit:
+                # Pressure alone is no reason to hold a request back for a busy model.
+                break
             if victim is None:
                 # No idle candidate — fall back to the LRU busy one and wait for
                 # it to finish its in-flight request(s) before killing it.
@@ -384,14 +474,60 @@ class MemoryManager:
                 # like the immediate-idle-victim path.
 
             log.info(
-                "Evicting '%s' (LRU) — used=%.1f GB projected=%.1f GB free=%.1f GB cap=%s",
+                "Evicting '%s' (LRU, %s) — used=%.1f GB projected=%.1f GB free=%.1f GB cap=%s",
                 victim,
+                "budget" if budget_hit else "memory pressure",
                 total_gb,
                 projected_additional_gb,
                 available_gb,
                 f"{self._cfg.max_total_memory_gb:.1f} GB" if self._cfg.max_total_memory_gb else "none",
             )
             await self._stop_victim(victim)
+            if not budget_hit:
+                pressure_evictions += 1
+
+    async def relieve_pressure_once(self) -> str | None:
+        """Stop the least recently used idle model if the kernel reports memory pressure.
+
+        For the background watch: the checks in ensure_model_ready only run when a
+        request arrives, but the machine can become unusable between requests (an
+        idle model gets compressed and swapped, other apps grow). Only an idle model
+        is stopped, never a busy one or one that is still starting. Returns its name.
+        """
+        loop = asyncio.get_running_loop()
+        if await loop.run_in_executor(None, _pressure_level) < _PRESSURE_WARN:
+            return None
+        async with self._lock:
+            now = time.monotonic()
+            if any(now - t < _WATCH_START_GRACE_SECONDS for t in self._started_at.values()):
+                return None  # a model that just started explains the pressure
+            if await loop.run_in_executor(None, _pressure_level) < _PRESSURE_WARN:
+                return None  # gone while we waited for the lock
+            victim = self._pick_lru_victim(skip="")
+            if victim is None:
+                log.warning("Memory pressure but no idle model to stop")
+                return None
+            swap_gb = psutil.swap_memory().used / (1024 ** 3)
+            log.warning("Memory pressure: stopping idle model '%s' (swap used %.1f GB)", victim, swap_gb)
+            await self._stop_victim(victim)
+            return victim
+
+    async def watch_pressure(self) -> None:
+        """Run relieve_pressure_once while the pressure lasts (a background task)."""
+        warnings = 0
+        while True:
+            await asyncio.sleep(_WATCH_INTERVAL_SECONDS)
+            try:
+                loop = asyncio.get_running_loop()
+                level = await loop.run_in_executor(None, _pressure_level)
+                warnings = warnings + 1 if level >= _PRESSURE_WARN else 0
+                if warnings >= _WATCH_SUSTAINED and await self.relieve_pressure_once():
+                    warnings = 0
+                    await asyncio.sleep(_WATCH_COOLDOWN_SECONDS)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Memory pressure watch failed")
 
     def _evictable(self, skip: str = "", busy_ok: bool = False) -> Iterator[str]:
         """Running models that may be stopped, least recently used first."""
@@ -401,7 +537,12 @@ class MemoryManager:
         # process. A model started with `mlx start --model X`, or left running
         # across a router restart, has no entry. It must still be evictable, and
         # having no recorded use it counts as older than every tracked model.
-        untracked = [m.name for m in self._cfg.models if m.name not in self._lru]
+        # Among those the oldest process goes first (not the config order, which would
+        # stop whichever model is listed first, however recently it was used).
+        untracked = sorted(
+            (m.name for m in self._cfg.models if m.name not in self._lru),
+            key=lambda n: _process_started(pids.get(n)),
+        )
         for name in [*untracked, *self._lru]:  # leftmost = least recently used
             if name == skip:
                 continue
@@ -453,6 +594,8 @@ class MemoryManager:
             "rss_gb": total_bytes / (1024 ** 3),
             "cap_gb": self._cfg.max_total_memory_gb,
             "free_gb": _available_memory_gb(),
+            "pressure_level": _pressure_level(),
+            "swap_used_gb": psutil.swap_memory().used / (1024 ** 3),
         })
         return rows
 

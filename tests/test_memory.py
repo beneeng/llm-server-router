@@ -22,6 +22,12 @@ from mlx_server.config import ModelConfig, ServerConfig
 from mlx_server.memory import MemoryManager
 
 
+@pytest.fixture(autouse=True)
+def _calm_machine(monkeypatch):
+    """The kernel's real memory pressure must not leak into these tests."""
+    monkeypatch.setattr(memory_mod, "_pressure_level", lambda: 1)
+
+
 def _cfg(*names: str, evict_wait_timeout_seconds: float = 5.0) -> ServerConfig:
     models = [ModelConfig(name=n, source=f"src-{n}", backend="mlx-lm") for n in names]
     return ServerConfig(
@@ -305,3 +311,164 @@ def test_model_with_may_evict_still_evicts_on_request(monkeypatch):
     asyncio.run(mgr.ensure_model_ready("side"))
 
     assert stopped == ["big"]
+
+
+# ── use times across restarts, memory pressure ────────────────────────────────
+
+def test_use_times_survive_a_restart_and_decide_who_is_stopped(monkeypatch, tmp_path):
+    """After a router restart the least recently USED model goes first, not the one
+    listed first in the config."""
+    state = tmp_path / "last_used.json"
+    alive = {"first_in_config": 1001, "used_long_ago": 1002}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names={"first_in_config", "used_long_ago"})
+    cfg = _cfg("first_in_config", "used_long_ago", "requester")
+
+    before = MemoryManager(cfg, state_file=state)
+    before._touch("used_long_ago")
+    before._lru["used_long_ago"] -= 3600  # an hour earlier
+    before._save_last_use(force=True)
+    before._touch("first_in_config")
+    before._save_last_use(force=True)
+
+    after = MemoryManager(cfg, state_file=state)  # the restarted router
+    after._touch("requester")
+    asyncio.run(_run_enforce(after))
+
+    assert stopped[0] == "used_long_ago"
+
+
+def test_models_without_a_record_go_by_process_age_not_config_order(monkeypatch):
+    alive = {"started_later": 1001, "started_first": 1002}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names={"started_later", "started_first"})
+    started = {1001: 200.0, 1002: 100.0}
+    monkeypatch.setattr(memory_mod, "_process_started", lambda pid: started.get(pid, 0.0))
+    mgr = MemoryManager(_cfg("started_later", "started_first", "requester"))
+    mgr._touch("requester")
+
+    asyncio.run(_run_enforce(mgr))
+
+    assert stopped[0] == "started_first"
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]", '{"a": "yesterday"}', '{"gone": 5}'])
+def test_unusable_state_file_is_ignored(tmp_path, content):
+    state = tmp_path / "last_used.json"
+    state.write_text(content)
+    mgr = MemoryManager(_cfg("a"), state_file=state)
+    assert list(mgr._lru) == []
+
+
+def test_touch_writes_the_state_file(tmp_path):
+    state = tmp_path / "sub" / "last_used.json"
+    mgr = MemoryManager(_cfg("a", "b"), state_file=state)
+    mgr._touch("a")
+    assert set(__import__("json").loads(state.read_text())) == {"a"}
+
+
+def test_memory_pressure_stops_one_idle_model_even_within_the_budget(monkeypatch):
+    alive = {"a": 1001, "b": 1002}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names=set())  # budget is fine
+    monkeypatch.setattr(memory_mod, "_pressure_level", lambda: 2)  # and stays "warning"
+    mgr = MemoryManager(_cfg("a", "b", "requester"))
+    mgr._touch("a")
+    mgr._touch("b")
+    mgr._touch("requester")
+
+    asyncio.run(_run_enforce(mgr))
+
+    # one model per request: the level lags behind a stop, looping would take both
+    assert stopped == ["a"]
+
+
+def test_memory_pressure_does_not_hold_a_request_for_a_busy_model(monkeypatch):
+    alive = {"busy": 1001}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names=set())
+    monkeypatch.setattr(memory_mod, "_pressure_level", lambda: 2)
+    mgr = MemoryManager(_cfg("busy", "requester"))
+    mgr._touch("busy")
+    mgr._touch("requester")
+    mgr.mark_busy("busy")
+
+    asyncio.run(asyncio.wait_for(_run_enforce(mgr), timeout=1.0))  # would wait 5 s otherwise
+
+    assert stopped == []
+
+
+def test_relieve_pressure_stops_the_idle_lru_model(monkeypatch):
+    alive = {"a": 1001, "b": 1002}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names=set())
+    monkeypatch.setattr(memory_mod, "_pressure_level", lambda: 2)
+    mgr = MemoryManager(_cfg("a", "b"))
+    mgr._touch("a")
+    mgr._touch("b")
+
+    assert asyncio.run(mgr.relieve_pressure_once()) == "a"
+    assert stopped == ["a"]
+
+
+def test_relieve_pressure_leaves_a_busy_model_alone(monkeypatch):
+    alive = {"a": 1001}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names=set())
+    monkeypatch.setattr(memory_mod, "_pressure_level", lambda: 4)
+    mgr = MemoryManager(_cfg("a"))
+    mgr._touch("a")
+    mgr.mark_busy("a")
+
+    assert asyncio.run(mgr.relieve_pressure_once()) is None
+    assert stopped == []
+
+
+def test_relieve_pressure_does_nothing_on_a_calm_machine(monkeypatch):
+    alive = {"a": 1001}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names=set())
+    mgr = MemoryManager(_cfg("a"))
+    mgr._touch("a")
+
+    assert asyncio.run(mgr.relieve_pressure_once()) is None
+    assert stopped == []
+
+
+def test_relieve_pressure_waits_while_a_model_is_still_starting(monkeypatch):
+    import time
+
+    alive = {"a": 1001, "fresh": 1002}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names=set())
+    monkeypatch.setattr(memory_mod, "_pressure_level", lambda: 2)
+    mgr = MemoryManager(_cfg("a", "fresh"))
+    mgr._touch("a")
+    mgr._started_at["fresh"] = time.monotonic()  # the load itself causes the pressure
+
+    assert asyncio.run(mgr.relieve_pressure_once()) is None
+    assert stopped == []
+
+
+def test_the_watch_acts_only_on_sustained_pressure_and_then_cools_down(monkeypatch):
+    alive = {"a": 1001, "b": 1002, "c": 1003}
+    stopped: list[str] = []
+    _patch_pressure(monkeypatch, alive, stopped, pressure_names=set())
+    levels = iter([2, 1, 2, 2, 2, 2, 2, 2])  # one warning, calm, then sustained
+    monkeypatch.setattr(memory_mod, "_pressure_level", lambda: next(levels, 2))
+    monkeypatch.setattr(memory_mod, "_WATCH_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(memory_mod, "_WATCH_COOLDOWN_SECONDS", 30.0)
+    mgr = MemoryManager(_cfg("a", "b", "c"))
+    for name in alive:
+        mgr._touch(name)
+
+    async def run():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(mgr.watch_pressure(), timeout=0.5)
+
+    asyncio.run(run())
+
+    # the lone first warning did nothing; the sustained one stopped exactly one model
+    # and the cooldown kept the rest of them running
+    assert stopped == ["a"]
+

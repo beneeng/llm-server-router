@@ -206,9 +206,12 @@ is forbidden (a test enforces GET/HEAD only). `prefill_tok_s` is inflated on APC
 count). The feature is opt-in: `dashboard_enabled` defaults to false and gates UI, API, poller and counting. Tests: `test_metrics_store.py`,
 `test_metrics_poller.py`, `test_dashboard.py` (includes a prompt-marker privacy test), `test_router_counting.py`.
 
-**Keep-awake (`mlx_server/keepawake.py`):** every proxied request (and every
-streamed chunk) calls `touch()`, which holds a `caffeinate -d -i` assertion
-for `GRACE_SECONDS` (90s) past the last activity, then releases it. Prevents
+**Keep-awake (`mlx_server/keepawake.py`):** the proxy route (`_KeepAwakeRoute`)
+counts requests in flight, including model loading and the whole stream; a
+`caffeinate -d -i` assertion is held while the count is above 0 and for
+`GRACE_SECONDS` (90s) after, with no upper limit (a hung backend keeps the Mac
+awake until its model is stopped). Dashboard, `/v1/models` and video routes do
+not count. Prevents
 macOS's idle-timer-driven screen lock during/just-after remote/agent
 sessions — a locked screen has been triggering a fan-control bug that
 overheats the M-series core mid-generation (force-shutdown required). Does
@@ -496,7 +499,7 @@ pack `lbouaraba/comfyui-krea2edit` v2.0.0:
   percentile under 0.3 grey levels). ~46 s per input megapixel, so 2x to 64 MP takes roughly 12 minutes (estimate).
 - Checks: `tests/test_upscale_env.py` (real HAT-L), `tests/test_upscale_live.py` (running router),
   `scripts/measure_upscale.py` (memory, after a pin bump).
-- A non-SSE request longer than 90 s runs without the router's keep-awake (true for all image backends).
+- Through the router, a client disconnect only reaches the backend (and stops the work) with `?sse=true`.
 
 **Gemma 4 repetition collapse** — separate structural bug triggered by large system prompts (>10K chars) or many tool definitions (>5-6). Not fixable with `repetition_penalty`. Gemma is excluded from opencode; use via Pi harness or direct curl.
 

@@ -274,7 +274,8 @@ echo '{"model":"hat-l","scale":4,"images":["'$IMG'"]}' | curl -s http://localhos
   `notes` lists what was not (e.g. XMP, an HDR gain map).
 - 400: unknown fields, 16-bit / CMYK / animated input, output above the model's megapixel limit
   (example config: hat 64 MP, seedvr2 16 MP).
-- `?sse=true` for progress (per tile on hat; seedvr2 has a single step).
+- `?sse=true` for progress (per tile on hat; seedvr2 has a single step). Needed for cancelling too: without it a
+  disconnect does not reach the backend and the work finishes.
 
 ## Video generation (asynchronous jobs)
 

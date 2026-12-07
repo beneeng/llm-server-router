@@ -22,6 +22,7 @@ import httpx
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 
 def _has_non_text_content(body: dict) -> bool:
     """Return True if any message in the request contains a non-text content block."""
@@ -69,7 +70,7 @@ def _backend_unavailable(model_name: str, port: int) -> JSONResponse:
 from .apc_gc import start_background_gc
 from .config import ServerConfig, load_config
 from .dashboard import build_router as _build_dashboard_router
-from .keepawake import touch as _touch_keepawake
+from . import keepawake
 from .manager import STATE_DIR
 from .memory import MemoryManager
 from .metrics_poller import poll_model, start_background_poller
@@ -184,9 +185,22 @@ async def list_models() -> JSONResponse:
 
 # ── catch-all proxy ───────────────────────────────────────────────────────────
 
-@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+class _KeepAwakeRoute(APIRoute):
+    """Holds the Mac awake from the arrival of a request until its response is sent.
+
+    Wrapping the route's ASGI call covers model loading, the backend's work and the
+    whole stream, and releases exactly once however the request ends.
+    """
+
+    async def handle(self, scope, receive, send) -> None:
+        keepawake.begin()
+        try:
+            await super().handle(scope, receive, send)
+        finally:
+            keepawake.end()
+
+
 async def proxy(path: str, request: Request) -> Response:
-    _touch_keepawake()
     cfg = _config()
 
     # --- determine which model is requested ---
@@ -353,7 +367,6 @@ async def proxy(path: str, request: Request) -> Response:
                                 yield _sse_error(_error_message(raw), "backend_error", resp.status_code)
                                 return
                             async for chunk in resp.aiter_bytes():
-                                _touch_keepawake()
                                 yield chunk
                     except httpx.ConnectError:
                         _count(model_name, error=True)
@@ -381,3 +394,9 @@ async def proxy(path: str, request: Request) -> Response:
             return _backend_unavailable(model_name, model_cfg.port)
         finally:
             _mark_idle_once()
+
+
+app.router.add_api_route(
+    "/{path:path}", proxy, methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    route_class_override=_KeepAwakeRoute,
+)

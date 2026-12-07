@@ -780,7 +780,8 @@ paths:
         What could not be carried over is listed in `notes`.
 
         SSE streaming via `?sse=true` (`progress` per tile on hat, `done`,
-        `error`).  A client disconnect stops the work between tiles.
+        `error`).  With `?sse=true` a client disconnect stops the work between
+        tiles; without it the router waits for the backend, which finishes.
       x-sse-supported: true
       parameters:
         - name: sse

@@ -272,8 +272,11 @@ class Omlx(Backend):
 
     name = "omlx"
     env = "omlx"
-    COMMIT = "dbbfa6195cf77a6dc421fe9e3f2c573e9788447d"
-    packages = (f"omlx @ git+https://github.com/jundot/omlx@{COMMIT}",)
+    # v0.8.5 (2026-12-04): first release with qwen4_moe (Qwen4-35B-A3B). 0.8.6rc1 is
+    # avoided on purpose, its Qwen4 long-context prefill aborts (jundot/omlx #6148, #6165).
+    COMMIT = "318f6c65e1ba74772233e67b0c0e1b094f5ba96c"
+    # xgrammar: the Qwen4 tokenizer (trust_remote_code) imports it.
+    packages = (f"omlx @ git+https://github.com/jundot/omlx@{COMMIT}", "xgrammar")
     build_env = {"OMLX_WITH_CUSTOM_KERNEL": "1"}
     modalities = frozenset({"text"})
     accepts_image_input = True
@@ -307,6 +310,33 @@ class Omlx(Backend):
                 f"{model.source} is not in the HF cache; run `hf download {model.source}` first"
             ) from exc
 
+    @staticmethod
+    def write_model_settings(home: Path, model: "ModelConfig") -> None:
+        """Merge `model.omlx_settings` into oMLX's per-model settings file.
+
+        oMLX has no command-line flag for trust_remote_code, MTP or the PLE offload;
+        it reads them from <base-path>/model_settings.json, keyed by model id. Other
+        keys oMLX itself saved there are kept.
+        """
+        if not model.omlx_settings:
+            return
+        path = home / "model_settings.json"
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data.setdefault("version", 2)
+        models = data.get("models")
+        if not isinstance(models, dict):
+            models = data["models"] = {}
+        entry = models.get(model.name)
+        entry = entry if isinstance(entry, dict) else {}
+        models[model.name] = {**entry, **model.omlx_settings}
+        home.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2))
+
     def build_args(self, model: "ModelConfig", port: int) -> list[str]:
         from .manager import STATE_DIR
 
@@ -318,6 +348,7 @@ class Omlx(Backend):
         if link.is_symlink() or link.exists():
             link.unlink()
         link.symlink_to(target)
+        self.write_model_settings(root / "home", model)
         omlx_bin = str(Path(self.python()).parent / "omlx")
         return [
             omlx_bin, "serve",

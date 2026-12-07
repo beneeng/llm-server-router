@@ -425,6 +425,58 @@ def test_omlx_argv_serves_a_private_model_dir_named_after_the_alias(omlx_setup):
     assert link.is_symlink() and link.resolve() == ckpt.resolve()
 
 
+def test_omlx_env_has_the_qwen4_pin_and_xgrammar():
+    b = BACKENDS["omlx"]
+    # qwen4_moe needs oMLX >= 0.8.5; its tokenizer imports xgrammar
+    assert b.COMMIT == "318f6c65e1ba74772233e67b0c0e1b094f5ba96c"
+    assert "xgrammar" in b.packages
+
+
+def test_omlx_settings_are_written_to_the_model_settings_file(omlx_setup):
+    import json
+
+    m, backend, _, root = omlx_setup
+    m.omlx_settings = {"trust_remote_code": True, "mtp_enabled": True}
+    backend.build_args(m, 6307)
+    data = json.loads((root / "home" / "model_settings.json").read_text())
+    assert data["version"] == 2
+    assert data["models"]["unc"] == {"trust_remote_code": True, "mtp_enabled": True}
+
+
+def test_omlx_settings_keep_what_omlx_saved_itself(omlx_setup):
+    import json
+
+    m, backend, _, root = omlx_setup
+    home = root / "home"
+    home.mkdir(parents=True)
+    (home / "model_settings.json").write_text(json.dumps(
+        {"version": 2, "models": {"unc": {"temperature": 0.5, "mtp_enabled": False},
+                                  "other": {"top_k": 7}}}))
+    m.omlx_settings = {"mtp_enabled": True}
+    backend.build_args(m, 6307)
+    data = json.loads((home / "model_settings.json").read_text())
+    assert data["models"]["unc"] == {"temperature": 0.5, "mtp_enabled": True}
+    assert data["models"]["other"] == {"top_k": 7}
+
+
+def test_omlx_without_settings_writes_no_file(omlx_setup):
+    m, backend, _, root = omlx_setup
+    backend.build_args(m, 6307)
+    assert not (root / "home" / "model_settings.json").exists()
+
+
+def test_omlx_settings_survive_a_corrupt_file(omlx_setup):
+    import json
+
+    m, backend, _, root = omlx_setup
+    (root / "home").mkdir(parents=True)
+    (root / "home" / "model_settings.json").write_text("{not json")
+    m.omlx_settings = {"trust_remote_code": True}
+    backend.build_args(m, 6307)
+    data = json.loads((root / "home" / "model_settings.json").read_text())
+    assert data["models"]["unc"] == {"trust_remote_code": True}
+
+
 def test_omlx_memory_guard_tier_is_not_the_too_tight_safe(omlx_setup):
     m, backend, _, _ = omlx_setup
     args = backend.build_args(m, 6307)

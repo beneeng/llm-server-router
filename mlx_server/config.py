@@ -143,6 +143,10 @@ class ModelConfig(BaseModel):
     # Environment variables of the backend process, on top of the backend's own
     # (these win). For engine switches that have no command-line flag.
     env: dict[str, str] = {}
+    # oMLX only: per-model settings written into the model's model_settings.json
+    # (e.g. trust_remote_code, mtp_enabled, qwen4_ple_ssd_offload). oMLX has no
+    # command-line flag for them.
+    omlx_settings: dict[str, Any] = {}
     defaults: ModelDefaults = ModelDefaults()
     protected: bool = False
     # False → requests for this model never evict another model. If it does not

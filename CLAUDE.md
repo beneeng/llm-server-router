@@ -394,6 +394,24 @@ OptiQ entry). Tool calls etc. passed `tests/test_mtplx_live.py`; quality and ref
 - The paged SSD KV cache is capped (`Omlx.SSD_CACHE_MAX`, 32GB) and lives under the alias dir; oMLX's default is unbounded.
 - Keep the plain trunk-only abliterated variants away from it: it needs the MTP head in the checkpoint.
 
+**Qwen4-35B-A3B on `omlx` (`qwen4-35b-a3b`, since 2026-12-07)** - `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` (33 GB, 35B MoE / ~3.8B active
+plus a 20.5B-parameter n-gram table, text + image, Apache 2.0). The omlx env is now oMLX v0.8.5 (first release with `qwen4_moe`) plus
+`xgrammar`; rollback list `~/.local/share/mlx/venvs/omlx-0.7.4.freeze.txt` (the old pin also served `qwen3.8-flash-next-uncensored-omlx`,
+not re-measured on 0.8.5; jundot/omlx #6151 reports slower Qwen3.8-27B MTP decode on 0.8.5). 0.8.6rc1 is avoided on purpose (Qwen4 long-context
+prefill aborts, #6148/#6165).
+- oMLX has no flag for `trust_remote_code`, MTP or the table offload, so `ModelConfig.omlx_settings` is merged into
+  `<alias>/home/model_settings.json` by `Omlx.write_model_settings` (keys oMLX saved itself are kept). The entry needs
+  `trust_remote_code` (checkpoint ships tokenizer, chat encoder and tool detector; read through 2026-12-07, no network/exec calls).
+- Measured 2026-12-07 (M5 Max, one run each, no A-B-B-A, `bench_openai.py` via `MLX_CONFIG` with a test entry): MTP on + table on SSD
+  decode 177 short / 141 at 8k / 131 at 24k / 141 long answer, peak 25.8 GB; table resident 180 / 103 / 107 / 134 at 37.8 GB; MTP off
+  133 / 123 / 112 / 116 at 37.1 GB. The SSD table costs no speed here; quality was not measured.
+- Plain 4-bit builds (`mlx-community/Qwen4-35B-A3B-4bit`) quantize the hyper-connection stream mixers and lose far more (reported KL ~0.4,
+  perplexity +69 %) than oQ4e (~0.08); 8-bit (`oQ8e-mtp`, 62 GB, 39 GB with offload) is the near-lossless option, not tried.
+- Thinking: the template knows `xhigh|high|low|off` (default high, `enable_thinking=false` = off; oMLX maps `medium` to high). The entry has
+  no default `reasoning_effort` on purpose: oMLX drops a per-request `enable_thinking` once an effort is merged (jundot/omlx #6038).
+  `json_schema` goes through xgrammar and, per the source, runs outside MTP (not live-checked).
+- Open upstream: images in `role: tool` messages are dropped (#6056). mlx-vlm 0.8.3+ and mlx-lm (open PR #2140) also have Qwen4 support, without MTP.
+
 **mflux image env (`image`: mflux2, mflux-ideogram, krea2, moss-image, qwen-image-21, flux3-klein)** - one env, one pin
 (`backends.MFLUX_PIN`, mflux==0.24.0 since 2026-12-01; rollback list `~/.local/share/mlx/venvs/image-mflux-0.18.0.freeze.txt`).
 Auto-provisioning only creates a missing env, so a bump is `pip install mflux==X` in the env plus

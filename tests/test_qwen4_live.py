@@ -90,3 +90,31 @@ def test_json_schema_is_enforced():
     data = json.loads(answer["choices"][0]["message"]["content"])
     assert set(data) == {"city", "population_millions"}
     assert isinstance(data["population_millions"], (int, float))
+
+
+WEATHER = {"type": "function", "function": {
+    "name": "get_weather", "description": "Current weather of a city.",
+    "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                   "required": ["city"]}}}
+
+
+@pytest.mark.parametrize("fields", [
+    {"enable_thinking": False},
+    {"enable_thinking": True},
+    {"enable_thinking": True, "reasoning_effort": "high"},  # what Pi sends
+    {"reasoning_effort": "low"},
+    {"reasoning_effort": "medium"},  # opencode style, oMLX maps it
+])
+def test_tool_call_round_trip(fields):
+    messages = [{"role": "user", "content": "What is the weather in Berlin? Use the tool."}]
+    first = complete(messages, tools=[WEATHER], max_tokens=4000, **fields)
+    message = first["choices"][0]["message"]
+    calls = message.get("tool_calls") or []
+    assert calls, message
+    assert calls[0]["function"]["name"] == "get_weather"
+    assert "berlin" in json.loads(calls[0]["function"]["arguments"])["city"].lower()
+    messages += [{"role": "assistant", "content": message.get("content") or None, "tool_calls": calls},
+                 {"role": "tool", "tool_call_id": calls[0]["id"], "content": "18 degrees, sunny"}]
+    second = complete(messages, tools=[WEATHER], max_tokens=4000, **fields)
+    text = second["choices"][0]["message"].get("content") or ""
+    assert "18" in text, second["choices"][0]["message"]

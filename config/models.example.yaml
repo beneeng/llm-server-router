@@ -7,7 +7,6 @@ server:
   # Evict LRU when total model RSS + projected new-model footprint would exceed this.
   # Set well below physical RAM to leave room for OS, KV-cache spikes, and the kernel.
   # Rule of thumb: physical_ram * 0.7 on a unified-memory Mac.
-  # Raised from 88 for qwen3.8-flash-next-ple (~78.46 GB peak, see below) —
   # 128 GB physical, ~24 GB reserved for OS/GPU overhead.
   max_total_memory_gb: 104.0
   # Hard floor: refuse to start a model if free system RAM (after projected load)
@@ -81,28 +80,6 @@ server:
 
 
 models:
-  # ── Qwen3.6 MoE 35B-A3B — 8-bit ──────────────────────────────────────────
-  # 35B total / 3B active, thinking mode enabled, agentic coding + vision.
-  # 8-bit affine quant: less degeneration than 4-bit at the cost of ~2× VRAM.
-  # MTP drafter (mlx-community/Qwen3.6-35B-A3B-MTP-5bit) enabled for ~1.5-2x
-  # throughput. thinking_budget is incompatible with MTP; max_tokens is the backstop.
-  # Never use temperature=0 with thinking mode (vendor doc prohibition).
-  - name: qwen3.6-moe-8bit
-    source: mlx-community/Qwen3.6-35B-A3B-8bit
-    backend: mlx-vlm
-    mtp: true
-    thinking: true
-    memory_gb: 41  # ~35 GB weights (8-bit MoE) + vision encoder + KV-cache + ~1 GB MTP drafter
-    extra_args:
-      - "--draft-model"
-      - "mlx-community/Qwen3.6-35B-A3B-MTP-5bit"
-    defaults:
-      temperature: 0.7
-      top_p: 0.9
-      top_k: 40
-      min_p: 0.1
-      repetition_penalty: 1.05
-      max_tokens: 16384
 
   # ── Qwen3.6 27B dense — Uncensored Heretic v2, 8-bit ────────────────────────
   # Flagship-level coding model, direct generation (no extended thinking).
@@ -229,48 +206,16 @@ models:
       repetition_penalty: 1.0
       max_tokens: 16384
 
-  # ── Qwen3.8-Flash-Next — 125B/6B-active MoE, PLE disk-offloaded, 4-bit ──────
-  # qwen4_exp architecture: 51B-param PLE n-gram embedding table, normally
-  # resident, pushes active memory well past this box's budget. Built locally
-  # via scripts/build_ple_offload_checkpoint.py, which calls mlx-vlm's own
-  # (CLI-less) external-PLE-storage mechanism (PR #2045, merged into
-  # mlx-vlm 0.7.0rc0) against mlx-community/Qwen3.8-Flash-Next-4bit: a
-  # hard-linked view that keeps the PLE table on disk and reads rows on
-  # demand instead of loading it resident. No re-quantization involved —
-  # source checkpoint's PLE shards were already group-32/affine (qwen4_exp's
-  # own quant_predicate forces this layout on any mlx_vlm.convert run since
-  # #2045 merged). Requires mlx-vlm==0.7.0rc0 (pre-release, pinned in
-  # pyproject.toml) — ple_storage.py doesn't exist on the 0.6.x line.
-  # No mtp: — #2045's own PR description says "MTP is not qualified by this
-  # PR" (registered drafter found slower/unreliable with PLE offload active).
-  - name: qwen3.8-flash-next-ple
-    source: ~/.cache/mlx-vlm/qwen3.8-flash-next-ple-offload  # local path from scripts/build_ple_offload_checkpoint.py
-    backend: mlx-vlm
-    thinking: true
-    # Template accepts only xhigh/medium/low; opencode sends "high".
-    reasoning_effort_map: {high: xhigh}
-    lazy: true
-    memory_gb: 82  # ~78.46 GB peak Metal per mlx-vlm's #2045 benchmark (M2 Ultra
-                   # 128GB, 21,646-token request) + margin. Re-check against
-                   # `mlx memory` after the first real run on this hardware.
-    defaults:
-      temperature: 1.0
-      top_p: 0.95
-      top_k: 20
-      repetition_penalty: 1.0
-      max_tokens: 16384
-
   # ── Qwen3.8-Flash-Next via MTPLX (native MTP speculative decoding) ─────────
-  # Same model as qwen3.8-flash-next-ple, served by MTPLX (backend `mtplx`,
+  # Qwen3.8-Flash-Next served by MTPLX (backend `mtplx`,
   # isolated env, `mlx install mtplx`). Its pack ships the 29.8 GiB n-gram table
   # as a sidecar that MTPLX streams from SSD (resident weights ~77 GB, footprint
   # 84 GB at 24k context). Measured on this box (Nov 2026, M5 Max, 2 runs each),
-  # decode tok/s vs the zoo backend: short 80-92 vs 62, 8k 69-75 vs 55, 24k
-  # 68-79 vs 49; code/JSON prompts 97-122. Pre-download the pack, a first-start
+  # decode tok/s: short 80-92, 8k 69-75, 24k 68-79; code/JSON prompts 97-122. Pre-download the pack, a first-start
   # download would exceed the 120 s port timeout:
   #   hf download Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed
-  # Only one of the two Flash-Next entries fits in RAM at a time (the memory
-  # manager evicts the other). Sampling params as for qwen3.8-flash-next-ple.
+  # Only one Flash-Next entry fits in RAM at a time (the memory manager
+  # evicts the other).
   - name: qwen3.8-flash-next-mtplx
     source: Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed
     backend: mtplx
@@ -442,19 +387,6 @@ models:
       top_k: 64
       repetition_penalty: 1.0
       max_tokens: 16384
-
-  # ── Qwen3-VL 8B Instruct — abliterated (uncensored), 8-bit ──────────────
-  - name: qwen3-vl-abl
-    source: alexgusevski/Huihui-Qwen3-VL-8B-Instruct-abliterated-q8-mlx
-    backend: mlx-vlm
-    lazy: true
-    memory_gb: 13  # ~9.2 GB weights (8-bit) + vision encoder + image-token KV cache
-    defaults:
-      temperature: 0.7
-      top_p: 0.8
-      top_k: 20
-      repetition_penalty: 1.0
-      max_tokens: 4096
 
   # ── Embeddings ───────────────────────────────────────────────────────────
   # Served on /v1/embeddings. Append new models at the end of your config if you
@@ -694,18 +626,6 @@ models:
     defaults:
       width: 1024
       height: 1024
-
-  # ── Opt-in: unsloth-zoo decode fusions for Qwen3.8-Flash-Next ────────────────
-  # backend: mlx-vlm-zoo = mlx-vlm 0.7.12 + unsloth-zoo (PR #1871) in its own
-  # `zoo` env. In-process: ~+16 % decode, ~1.8x prefill at 8k+ context. Output
-  # is not bit-identical to stock. No drafter on purpose: MTP is slower at 8k+.
-  # Peak ~85 GB at 24k context (stock ~83), hence memory_gb 88.
-  # - name: qwen3.8-flash-next-ple
-  #   source: /path/to/qwen3.8-flash-next-ple-offload
-  #   backend: mlx-vlm-zoo
-  #   thinking: true
-  #   lazy: true
-  #   memory_gb: 88
 
   # ── Inkling 2 Mini via MTPLX — looped MoE, 26B total / 3.4B active ─────────
   # thinkingmachines/Inkling-2-Mini (Apache 2.0), text + image. MTPLX's

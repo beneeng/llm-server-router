@@ -36,8 +36,6 @@ curl -X POST http://localhost:6300/v1/chat/completions \
 
 **`backend: omlx`** (Qwen3.8-Flash-Next oQ*e-mtp checkpoints with an embedded MTP head, isolated env) is the oMLX server with Lightning MTP and automatic PLE-to-SSD offload. It accepts the same OpenAI chat fields; `enable_thinking` / `chat_template_kwargs` work natively and the router drops the internal `thinking_token_budget`. oMLX addresses the model by directory name, so the router rewrites `model` to the alias instead of `source`. The checkpoint must be pre-downloaded.
 
-**`backend: mlx-vlm-zoo`** is `mlx-vlm` with unsloth-zoo's qwen4_exp decode fusions (faster decode/prefill, isolated env). The HTTP surface, request fields and router transforms are identical to `mlx-vlm`; output tokens can differ slightly from stock at the same seed.
-
 **Image input** (VLM only): Use `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}` content blocks. Text-only models return 400.
 
 **Video input** (mlx-vlm only, same gate as image input): Use `{"type":"video_url","video_url":{"url":"file:///path/to/clip.mp4"}}` content blocks. mlx-vlm decodes the video itself — native processors use it directly, others get up to 16 frames auto-sampled (2 fps default) and sent as images.

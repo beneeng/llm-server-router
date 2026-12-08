@@ -142,20 +142,6 @@ class MlxVlmDsv4(MlxVlm):
             body.setdefault("tool_parser", "deepseek_v4_dsml")
 
 
-class MlxVlmZoo(MlxVlm):
-    """mlx_vlm.server with unsloth-zoo's qwen4_exp fusions (PR #1871) enabled.
-
-    Opt-in per model. Runs in its own env because unsloth-zoo pins
-    mlx==0.32.4 and mlx-vlm<=0.7.12, which must not hold back the main venv.
-    Keep the pins here in sync with unsloth-zoo's own requirements.
-    """
-
-    name = "mlx-vlm-zoo"
-    env = "zoo"
-    packages = ("unsloth-zoo==2026.11.4", "mlx-vlm==0.7.12", "mlx==0.32.4")
-    wrapper = "mlx_vlm_zoo_wrapper.py"
-
-
 class Mtplx(Backend):
     """Qwen3.8-Flash-Next and Inkling 2 Mini via MTPLX (native speculative decoding, isolated env).
 
@@ -551,5 +537,5 @@ class HatBackend(Backend):
 
 BACKENDS: dict[str, Backend] = {
     b.name: b
-    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmZoo(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), Flux3KleinBackend(), SeedVR2Backend(), HatBackend(), MlxGen(), Ltx(), Bernini(), H3())
+    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), Flux3KleinBackend(), SeedVR2Backend(), HatBackend(), MlxGen(), Ltx(), Bernini(), H3())
 }

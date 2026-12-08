@@ -12,7 +12,7 @@
 #
 # Qwen3.8-Flash-Next (125B / 6B active MoE, qwen4_exp) runs on the plain
 # `mlx-vlm` backend with the 4-bit checkpoint fully resident: the 51B-param PLE
-# n-gram table stays in RAM, no disk offload and no scripts/build_ple_offload_checkpoint.py.
+# n-gram table stays in RAM, no disk offload.
 # Both models do not fit together (165 + 125 GB > 200 GB budget), so the memory
 # manager evicts one when the other is requested. Both are lazy.
 # Needs mlx-vlm >= 0.7.12 and MUST NOT run on 0.7.0: on the M5 Max the same

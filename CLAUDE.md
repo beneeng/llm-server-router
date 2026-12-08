@@ -28,12 +28,11 @@ first model start** — no manual step is required. To pre-warm them explicitly:
 mlx install audio   # creates ~/.local/share/mlx/venvs/audio/ + installs mlx-audio
 mlx install image   # creates ~/.local/share/mlx/venvs/image/ + installs mflux
 mlx install upscale # creates ~/.local/share/mlx/venvs/upscale/ + installs torch + spandrel (HAT-L)
-mlx install zoo     # creates ~/.local/share/mlx/venvs/zoo/ + installs unsloth-zoo (pins mlx-vlm 0.7.12)
 mlx install mtplx   # creates ~/.local/share/mlx/venvs/mtplx/ + installs mtplx (pinned)
 mlx install omlx    # creates ~/.local/share/mlx/venvs/omlx/ + builds oMLX (pinned git commit) with its Metal kernels
 mlx install --all   # provisions every optional backend env
 ```
-The install target is a backend **env** name (`audio`, `image`, `upscale`, `zoo`, `mtplx`, `omlx`); the package
+The install target is a backend **env** name (`audio`, `image`, `upscale`, `mtplx`, `omlx`); the package
 lists are derived from `backends.BACKENDS`, not hardcoded in the CLI.
 
 Do NOT add `mflux` or `mlx-audio` to `pyproject.toml` — they will break `uv sync`.
@@ -125,7 +124,6 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `mlx-lm` | `mlx_lm_wrapper.py` | `main` (tool venv) |
 | `mlx-vlm` | `mlx_vlm_wrapper.py` | `main` (tool venv) |
 | `mlx-vlm-dsv4` | `mlx_vlm_dsv4_wrapper.py` | `main` (tool venv) |
-| `mlx-vlm-zoo` | `mlx_vlm_zoo_wrapper.py` | `zoo` → `~/.local/share/mlx/venvs/zoo/` |
 | `mlx-vlm-embedding` | `mlx_vlm_wrapper.py` (started with `--embedding-model`) | `main` (tool venv) |
 | `mtplx` | none (`mtplx serve` is launched directly) | `mtplx` → `~/.local/share/mlx/venvs/mtplx/` |
 | `omlx` | none (`omlx serve` is launched directly) | `omlx` → `~/.local/share/mlx/venvs/omlx/` |
@@ -364,13 +362,6 @@ Notes:
 - *Stub chat template.* The repo's `chat_template.jinja` has no tools, no `tool` role, no `tool_calls` (a request with `tools` is only ~11 prompt tokens). The real format is DeepSeek's `encoding_dsv4.py`, vendored unchanged in `mlx_server/dsv4/` (MIT, see `THIRD_PARTY_NOTICES.md`; re-vendor instead of editing). The wrapper swaps `DeepseekV4Processor.apply_chat_template` for it.
 - *No DSML parser upstream.* mlx-vlm cannot infer a parser from the stub template, so the backend's `transform_request` sets `tool_parser: deepseek_v4_dsml`, registered by the wrapper in `mlx_vlm.tools.registry`. These hooks are tied to mlx-vlm 0.7.11 (`mlx_vlm.tools.*`); `tests/test_dsv4.py` fails loudly on a bump that moves them. Tokenizer adds no BOS, so the encoder's own BOS is the only one.
 
-**`mlx-vlm-zoo` (unsloth-zoo qwen4_exp fusions, opt-in)** - same server as `mlx-vlm`, but `mlx_vlm_zoo_wrapper.py` holds unsloth-zoo's `generation_mode(model)` open on the server's generation thread (patched `ResponseGenerator._initialize_model`/`_run`). The fusions (unsloth-zoo PR #1871) are inference scopes that stock `mlx_vlm.server` never opens. Measured in-process on qwen3.8-flash-next-ple: ~+16 % decode (55->66, 48->56, 43->50 tok/s at 33/7.5k/21k prompt tokens), ~1.8x prefill at 8k+. Constraints:
-- Runs in its own `zoo` env because unsloth-zoo pins `mlx==0.32.4` and `mlx-vlm<=0.7.12`; the main venv may move on. The pins live in `MlxVlmZoo.packages`.
-- Output is **not bit-identical** to stock: greedy tokens diverge after a few dozen tokens (both modes are individually reproducible). Texts looked equally good, tool-call quality is gated on a manual check.
-- **MTP stays off**: in every variant (stock or zoo engine) the MTP drafter is slower than no drafter at 8k+ context.
-- Peak memory is ~2 GB above stock; size `memory_gb` accordingly.
-- Benchmarks: `scripts/bench_unsloth_zoo.py`, `scripts/bench_unsloth_zoo_mtp.py` (run under the zoo env python, `mlx stop` first).
-
 **`mtplx` (MTPLX native MTP decoding, opt-in)** - serves Qwen3.8-Flash-Next and Inkling 2 Mini (see below). Flash-Next comes from the MTPLX pack (`Youssofal/Qwen3.8-Flash-Next-MTPLX-Optimized-Speed`, ~100 GB, pre-download with `hf download`: a first-start download exceeds the 120 s port timeout). `Mtplx.build_args` runs `mtplx serve` from the env's bin dir (it execs into the server, so the tracked pid is the server). MTPLX streams its 29.8 GiB n-gram table from SSD itself: resident weights ~77 GB, footprint 84 GB at 24k, hence `memory_gb: 86` (since exceeded: ~95 GB peak at 8-73k on both 2.12.3 and 2.13.3, engine budget 97 GB). Kept at 86 on purpose (user decision 2026-11-30): the router starts a model only if `memory_gb + min_free_memory_gb` is available, so 99 would require 111 GB free). Measured on this box (M5 Max, Nov 2026) vs the zoo backend: decode 80-92 vs 62 tok/s short, 69-75 vs 55 at 8k, 68-79 vs 49 at 24k. Gotchas:
 - Version is pinned (`mtplx==2.13.3`); its server flags and pack contract move between releases. After a bump run `mlx install mtplx`: auto-provisioning only creates a missing env (`test_mtplx_env_matches_the_pin` catches this). pip keeps already satisfied transitive deps, so compare `pip freeze` against a freshly tested env. Rollback list: `~/.local/share/mlx/venvs/mtplx-2.12.3.freeze.txt`.
 - 2.13.3 vs 2.12.3 on Flash-Next (identical prompts, thermally gated, A-B-B-A): greedy output identical, median decode/prefill within -3% to +8%, inside the spread of a single version. Treat it as unchanged.
@@ -431,7 +422,7 @@ training mail, lock picking, ...), where the stock model refused the keylogger i
 leakage seen (the card reports some); end-to-end ~97 tok/s vs ~100 for stock, measured with four models loaded. Not measured: quality
 against stock, behaviour over days. Probe pitfall: with `max_tokens` 2500 a thinking answer can be cut before its content (0 chars), seen on both
 models, so empty answers there are not refusals. Local, authorized use only (see the card's warning).
-- **Memory warning (2026-12-07):** loading it as the fourth model next to qwen4-35b-a3b, inkling-2-mini-uncensored-mtplx and qwen3-vl-abl
+- **Memory warning (2026-12-07):** loading it as the fourth model next to qwen4-35b-a3b, inkling-2-mini-uncensored-mtplx and qwen3-vl-abl (since removed)
   grew swap from 7.6 to 36.9 GB; a standalone probe on port 6399 was killed by the swap watchdog before that. Keep at most two or three of these loaded.
 
 **mflux image env (`image`: mflux2, mflux-ideogram, krea2, moss-image, qwen-image-21, flux3-klein)** - one env, one pin
@@ -545,7 +536,7 @@ pack `lbouaraba/comfyui-krea2edit` v2.0.0:
 
 **Qwen3 tool-call parser (AutoToolParser cross-contamination)** — Without `--enable-auto-tool-choice --tool-call-parser qwen`, vllm-mlx falls back to `AutoToolParser("auto")` which tries the Gemma4 format (`<|tool_call>`) *first*. When qwen3.6-moe occasionally generates `<|tool_call>` format (4-bit quantization artifact), the Gemma4 parser fires and fails silently — the tool call content is suppressed, Pi sees the stream end without a `finish_reason`, and reports "output stopped". **Fix**: all Qwen models have `--enable-auto-tool-choice --tool-call-parser qwen` in `extra_args`, which uses `QwenToolParser` directly. The router also normalizes `<|tool_call>` → `<tool_call>` / `<tool_call|>` → `</tool_call>` in assistant message history for non-multimodal models, breaking the feedback loop where Pi stores the malformed content and the model imitates the wrong format.
 
-**Qwen3 temperature=0 prohibition** — vendor docs prohibit `temperature: 0` in thinking mode; minimum 0.6 for `qwen3.6-moe`, 0.2 for `qwen3.6-27b`.
+**Qwen3 temperature=0 prohibition** — vendor docs prohibit `temperature: 0` in thinking mode; minimum 0.6 for `qwen3.6-moe-*`, 0.2 for `qwen3.6-27b`.
 
 **Router config is loaded once at startup** — `_cfg` in `router.py` is a module-level singleton. Config changes require restarting the router process (`mlx stop` then `mlx start`). There is no hot-reload.
 

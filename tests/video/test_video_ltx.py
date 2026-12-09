@@ -238,11 +238,12 @@ def test_layout_control_defaults_to_single_stage():
     assert "--distilled" not in args
 
 
-def test_depth_control_is_two_stage_with_control_strength():
+def test_depth_control_is_single_stage_with_control_strength():
+    # The two-stage ic-lora pipeline needs spatial_upscaler_x2_v1_1, which the pack lacks.
     args = argv(request(("control_video",), control_type="depth", strength=0.7))
     assert occurrences(args, "--lora") == [["/union/union.safetensors", "0.8"]]
     assert option(args, "--video-conditioning")[1] == "0.7"
-    assert "--single-stage" not in args and "--upsample-only" not in args
+    assert "--single-stage" in args and "--upsample-only" not in args
 
 
 @pytest.mark.parametrize("topology, flag", [

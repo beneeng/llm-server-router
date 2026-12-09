@@ -145,10 +145,12 @@ def _check_source(mode: str, extras: Mapping[str, Any], source: VideoInfo) -> No
 
 
 def _topology(mode: str, control_type: str | None, extras: Mapping[str, Any]) -> str:
-    # Layout-To-Render follows its blocking video best in one full-resolution
-    # pass: the engine's second stage does not apply the control LoRA yet.
-    default = "single-stage" if control_type == "layout" else "two-stage"
-    return extras.get("topology", default)
+    # One full-resolution pass by default. Layout-To-Render follows its blocking video best
+    # that way (the engine's second stage does not apply the control LoRA yet), and the
+    # engine's ic-lora pipeline looks for spatial_upscaler_x2_v1_1, which the LTX-2.5 pack
+    # does not ship (only v1_0): it then runs an untrained upsampler without a message.
+    # An explicit two-stage topology is on the caller.
+    return extras.get("topology", "single-stage")
 
 
 class Ltx(JobBackend):

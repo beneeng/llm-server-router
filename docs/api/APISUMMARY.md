@@ -12,6 +12,21 @@ curl http://localhost:6300/v1/models
 # → {"object":"list","data":[{"id":"qwen3.6-27b","object":"model","owned_by":"mlx-community"},...]}
 ```
 
+## Activity (wait until the router is quiet)
+
+```bash
+curl http://localhost:6300/v1/activity
+# → {"busy":false,"requests_in_flight":0,"video_jobs":0,"idle_seconds":742}
+
+# Only image and video models count (for an agent whose own LLM runs on this router)
+curl "http://localhost:6300/v1/activity?modality=image,video"
+
+# Block until those have been quiet for 10 minutes
+until curl -sf "http://localhost:6300/v1/activity?modality=image,video" | jq -e '.idle_seconds >= 600' >/dev/null; do sleep 30; done
+```
+
+`busy` covers proxied requests (including model loading and streaming) and queued or running video jobs. `idle_seconds` is 0 while busy. `modality` takes a comma-separated list of `text`, `embedding`, `audio`, `image` (includes upscaling), `video`; default is all. Asking does not count as activity. Requests sent directly to a backend port are not seen; a router restart resets the idle time.
+
 ## Chat (LLM / VLM)
 
 ```bash

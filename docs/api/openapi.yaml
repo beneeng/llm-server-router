@@ -105,6 +105,55 @@ paths:
                           items:
                             $ref: "#/components/schemas/ImageToggle"
 
+  /v1/activity:
+    get:
+      operationId: getActivity
+      summary: Is the router in use?
+      description: >
+        For low-priority work that should start only when nobody else uses the
+        router.  Covers proxied requests (including model loading and the whole
+        stream) and queued or running video jobs.  Calling it, `/v1/models`,
+        the dashboard or the video routes does not count as activity.  Requests
+        sent directly to a backend port are not seen.  After a router restart
+        the idle time counts from the start of the router.
+      parameters:
+        - name: modality
+          in: query
+          required: false
+          description: >
+            Comma-separated list; only activity of these model kinds counts.
+            An agent that itself runs on this router uses `image,video`, so
+            its own LLM requests are ignored.  Default: all.  Unknown values
+            are a 400.
+          schema:
+            type: string
+            example: image,video
+            description: Any of text, embedding, audio, image, video
+      responses:
+        "200":
+          description: Current activity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [busy, requests_in_flight, video_jobs, idle_seconds]
+                properties:
+                  busy:
+                    type: boolean
+                    description: A request is in flight or a video job is unfinished
+                  requests_in_flight:
+                    type: integer
+                  video_jobs:
+                    type: integer
+                    description: Queued or running video jobs
+                  idle_seconds:
+                    type: integer
+                    description: >
+                      Seconds since the last proxied request or video job ended;
+                      0 while busy
+        "400":
+          description: Unknown modality
+
   /{path}:
     x-router-catch-all: true
     description: >

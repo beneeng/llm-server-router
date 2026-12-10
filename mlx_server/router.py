@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import sys
+import time
 from typing import AsyncGenerator
 
 import httpx
@@ -69,7 +70,9 @@ def _backend_unavailable(model_name: str, port: int) -> JSONResponse:
         }},
     )
 
+from .activity import Tracker
 from .apc_gc import start_background_gc
+from .backends import BACKENDS
 from .config import ServerConfig, load_config
 from .dashboard import build_router as _build_dashboard_router
 from . import keepawake
@@ -122,6 +125,7 @@ _mem: MemoryManager | None = None
 _store: MetricsStore | None = None
 _video_scheduler_instance: Scheduler | None = None
 _video_hub_instance: Hub | None = None
+_tracker = Tracker()
 
 
 def _config() -> ServerConfig:
@@ -222,7 +226,44 @@ async def list_models() -> JSONResponse:
     return JSONResponse({"object": "list", "data": data})
 
 
+# ── /v1/activity ──────────────────────────────────────────────────────────────
+
+@app.get("/v1/activity")
+def activity(modality: str | None = None) -> Response:
+    """Whether anyone is using the router, so low-priority work can wait for quiet.
+
+    `modality` (comma separated) narrows the question, e.g. `image,video` for an
+    agent whose own LLM requests go through this router.
+    Not a proxied route: asking does not count as activity.
+    """
+    known = set().union(*(b.modalities for b in BACKENDS.values()))
+    wanted = known if modality is None else set(modality.split(","))
+    if not wanted <= known:
+        return JSONResponse(status_code=400, content={"error": {
+            "message": f"Unknown modality in '{modality}'. Available: {sorted(known)}",
+            "type": "invalid_request_error",
+        }})
+    in_flight, idle = _tracker.snapshot(wanted)
+    jobs = _video_scheduler().store.list() if "video" in wanted else []
+    unfinished = sum(not j.finished for j in jobs)
+    busy = in_flight > 0 or unfinished > 0
+    # Video jobs run outside the proxy, so their end also restarts the idle time.
+    ended = [j.state.completed_at for j in jobs if j.state.completed_at is not None]
+    if ended:
+        idle = min(idle, time.time() - max(ended))
+    return JSONResponse({
+        "busy": busy,
+        "requests_in_flight": in_flight,
+        "video_jobs": unfinished,
+        "idle_seconds": 0 if busy else max(int(idle), 0),
+    })
+
+
 # ── catch-all proxy ───────────────────────────────────────────────────────────
+
+# Set by `proxy` once it knows the model, so the route can end what it began.
+_MODALITY = "mlx.modality"
+
 
 class _KeepAwakeRoute(APIRoute):
     """Holds the Mac awake from the arrival of a request until its response is sent.
@@ -237,6 +278,8 @@ class _KeepAwakeRoute(APIRoute):
             await super().handle(scope, receive, send)
         finally:
             keepawake.end()
+            if modality := scope.get(_MODALITY):
+                _tracker.end(modality)
 
 
 async def proxy(path: str, request: Request) -> Response:
@@ -304,6 +347,9 @@ async def proxy(path: str, request: Request) -> Response:
                         "type": "invalid_request_error",
                     }},
                 )
+
+    request.scope[_MODALITY] = model_cfg.modality
+    _tracker.begin(model_cfg.modality)
 
     # --- on-demand start + LRU eviction ---
     try:

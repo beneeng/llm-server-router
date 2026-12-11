@@ -414,6 +414,42 @@ models:
   #   memory_gb: 1
   #   lazy: true
 
+  # ── Audio — voice cloning TTS (POST /v1/audio/speech with `ref_audio`) ───
+  # `audio.family` enables voice cloning, word timestamps and separation, and
+  # is what GET /v1/models reports. memory_gb: measured peaks were 14 GB
+  # (Qwen3-TTS), 6.7 GB (Chatterbox) and 13 GB (VoxCPM2) for a short sentence.
+  # Pre-download with `hf download <source>`: a first-start download can exceed
+  # the 120 s start timeout.
+
+  - name: qwen3-tts
+    source: mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16   # Apache-2.0
+    backend: mlx-audio
+    audio: {family: qwen3-tts}
+    memory_gb: 15
+    lazy: true
+
+  - name: chatterbox
+    source: mlx-community/chatterbox-multilingual-v3      # MIT
+    backend: mlx-audio
+    audio: {family: chatterbox}
+    memory_gb: 8
+    lazy: true
+
+  - name: voxcpm2
+    source: mlx-community/VoxCPM2-bf16                    # Apache-2.0
+    backend: mlx-audio
+    audio: {family: voxcpm2}
+    memory_gb: 14
+    lazy: true
+
+  # ── Audio — vocal separation (POST /v1/audio/separations) ────────────────
+  - name: mel-roformer
+    source: mlx-community/mel-roformer-kim-vocal-2-mlx
+    backend: mlx-audio
+    audio: {family: mel-roformer}
+    memory_gb: 5
+    lazy: true
+
   # ── Audio — STT (Speech-to-Text) ─────────────────────────────────────────
   # Whisper large-v3: ~3.1 GB, 99-language support. Install: mlx install audio
   # Whisper large-v3-turbo: same encoder, pruned decoder (4 vs 32 layers) —
@@ -431,16 +467,16 @@ models:
   - name: whisper-large
     source: mlx-community/whisper-large-v3-asr-fp16
     backend: mlx-audio
+    audio: {family: whisper}
     memory_gb: 4
     lazy: true
-    extra_args: ["--type", "stt"]
 
   - name: whisper-turbo
     source: mlx-community/whisper-large-v3-turbo-asr-fp16
     backend: mlx-audio
-    memory_gb: 2
+    audio: {family: whisper}
+    memory_gb: 3
     lazy: true
-    extra_args: ["--type", "stt"]
 
 
   # ── Image — FLUX.2-klein-base-9B (undistilled) ───────────────────────────

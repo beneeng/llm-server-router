@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
+from .audio_families import FAMILIES
 from .backends import BACKENDS
 from .video.config import VideoConfig
 
@@ -132,6 +133,20 @@ class ToggleDef(_AdapterFile):
         return self
 
 
+class AudioConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # A key of audio_families.FAMILIES.
+    family: str
+
+    @field_validator("family")
+    @classmethod
+    def _known(cls, v: str) -> str:
+        if v not in FAMILIES:
+            raise ValueError(f"Unknown audio family {v!r}. Valid: {sorted(FAMILIES)}")
+        return v
+
+
 class ModelConfig(BaseModel):
     name: str
     source: str
@@ -184,6 +199,9 @@ class ModelConfig(BaseModel):
     # Settings of a video (job backend) model. Required for those, forbidden for
     # server models.
     video: VideoConfig | None = None
+    # What an mlx-audio model can do (voice cloning, word timestamps, separation).
+    # Optional: without it the model does plain speech or transcription.
+    audio: AudioConfig | None = None
     # Ids from the top-level `sliders:` registry that requests to this image model
     # may use. Their order is the order of application and of appended triggers.
     sliders: list[str] = []
@@ -211,6 +229,14 @@ class ModelConfig(BaseModel):
             raise ValueError(
                 f"Unknown backend {self.backend!r} for model {self.name!r}. "
                 f"Valid backends: {sorted(BACKENDS)}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_audio(self) -> "ModelConfig":
+        if self.audio is not None and self.backend != "mlx-audio":
+            raise ValueError(
+                f"Model {self.name!r}: an `audio:` block is only valid for the mlx-audio backend"
             )
         return self
 

@@ -299,6 +299,25 @@ depth over the range the camera actually sees (ray cast), which resembles monocu
 the control LoRAs better is an assumption, not measured. Render tests are opt-in:
 `MLX_BPY_PYTHON=<python with bpy> pytest tests/video/test_render_passes.py` (or `MLX_BLENDER=<binary>`).
 
+## Audio (`backend: mlx-audio`)
+
+Audio is plain model hosting on server backends: synchronous endpoints, no jobs, no stored files. Workflows (splitting
+long texts, mixing, pitch correction) belong to the client. `mlx_audio_wrapper.py` loads one model, `_audio_app.py`
+serves speech (voice cloning), transcription (word timestamps) or `/v1/audio/separations`.
+
+- `audio_families.py` is the one source for request validation and the `audio` block of `/v1/models`. A model opts in
+  with `audio: {family: ...}`; without it speech/transcription behave as plain mlx-audio models.
+- Only list what the pinned mlx-audio really applies: 0.5.3 accepts and ignores `speed` (Qwen3-TTS) and `ref_text`
+  (VoxCPM2). Re-check on a pin bump, then `mlx install audio`.
+- `_melroformer.py` is shared with the LTX voice step (`video/engines/ltx_vocals_main.py`, `vocals` env). Weights are
+  loaded strictly because `from_pretrained` ignores missing ones. `sentencepiece` is imported but not declared by
+  mlx-audio.
+- Tests: `tests/test_audio_app.py` (fake models). With real weights, router untouched:
+  `MLX_LIVE_AUDIO=1 pytest tests/test_audio_live.py -s`. Checked 2026-12-11 with a macOS `say` voice as reference:
+  Whisper heard every word of a German sentence from all three TTS models. Voice likeness and sound quality were not
+  judged. Warm, a 4 s sentence took ~4-5 s (Chatterbox, VoxCPM2) and ~22 s (Qwen3-TTS with `ref_text`), measured
+  while other models were busy; the first request after a start took 20-23 s.
+
 ## API specification — keep in sync
 
 `docs/api/openapi.yaml` is the authoritative API specification.  `docs/api/APISUMMARY.md`

@@ -72,6 +72,7 @@ def _backend_unavailable(model_name: str, port: int) -> JSONResponse:
 
 from .activity import Tracker
 from .apc_gc import start_background_gc
+from .audio_families import describe as describe_audio
 from .backends import BACKENDS
 from .config import ServerConfig, load_config
 from .dashboard import build_router as _build_dashboard_router
@@ -222,6 +223,8 @@ async def list_models() -> JSONResponse:
                 {"id": i, **d.model_dump(exclude_none=True, exclude={"path"})}
                 for i, d in m.toggle_defs()
             ]
+        if m.audio:
+            entry["audio"] = describe_audio(m.audio.family)
         data.append(entry)
     return JSONResponse({"object": "list", "data": data})
 

@@ -67,27 +67,62 @@ OpenAI-compatible response (`data[i].embedding`). `input` is a string or a list 
 `encoding_format` is `float` (default) or `base64`. Inputs longer than the model's limit
 (at most 8192 tokens) are truncated.
 
-## Text-to-Speech
+## Audio
+
+`GET /v1/models` tells what an audio model does, in its `audio` block: `task`
+(`speech` | `transcription` | `separation`), `voice_cloning`, `languages`,
+`max_input_chars`, `max_input_seconds` and `params` (type, default, min, max).
+Everything is synchronous. Fields a model does not use are 400s, not ignored.
+
+| Models | Endpoint |
+|---|---|
+| `qwen3-tts`, `chatterbox`, `voxcpm2` | `POST /v1/audio/speech` |
+| `whisper-large`, `whisper-turbo` | `POST /v1/audio/transcriptions` |
+| `mel-roformer` | `POST /v1/audio/separations` |
+
+### Speech and voice cloning
 
 ```bash
-curl -X POST http://localhost:6300/v1/audio/speech \
-  -H "Content-Type: application/json" \
-  -d '{"model":"kokoro","input":"Hello world","voice":"af_heart"}' \
-  --output speech.mp3
+curl -X POST http://localhost:6300/v1/audio/speech -H "Content-Type: application/json" \
+  -d "{\"model\":\"qwen3-tts\",\"input\":\"Hallo zusammen\",\"lang_code\":\"de\",
+       \"ref_audio\":\"$(base64 -i my-voice.wav)\",\"ref_text\":\"What the sample says\",
+       \"response_format\":\"wav\"}" --output speech.wav
 ```
 
-Returns raw audio bytes (`audio/mpeg` by default). Supports `response_format`: mp3, wav, flac, pcm.
+Returns audio bytes (`response_format`: mp3 (default), wav, flac, opus, pcm).
+`ref_audio` is the base64 of a voice sample (required for `chatterbox`, max 60 s).
+Long texts: split them yourself (`max_input_chars`).
 
-## Speech-to-Text
+| Model | Fields besides `input`, `ref_audio`, `seed` |
+|---|---|
+| `qwen3-tts` | `ref_text`, `lang_code`, `temperature`, `top_p`, `top_k`, `repetition_penalty` |
+| `chatterbox` | `lang_code`, `exaggeration`, `cfg_weight`, `temperature`, `top_p`, `min_p`, `repetition_penalty` |
+| `voxcpm2` | `cfg_value`, `inference_timesteps` (language follows the text) |
+
+A model with preset voices and no `audio` block (Kokoro) takes `voice`, `speed`,
+`lang_code`, `instruct`.
+
+### Transcription with word timestamps
 
 ```bash
 curl -X POST http://localhost:6300/v1/audio/transcriptions \
-  -F "model=whisper-large" -F "file=@audio.mp3"
+  -F model=whisper-turbo -F file=@audio.mp3 -F language=de \
+  -F response_format=verbose_json -F "timestamp_granularities[]=word"
 ```
 
-Returns `{"text":"..."}`. Use `response_format=text` for plain text.
+`{"language","duration","text","segments":[{"id","start","end","text"}],"words":[{"word","start","end","probability"}]}`.
+Without `response_format`: `{"text":"..."}`; `text` gives plain text. Max 1 hour.
 
-Two models available: `whisper-large` (whisper-large-v3, best accuracy) and `whisper-turbo` (whisper-large-v3-turbo, pruned decoder — faster, marginally less accurate).
+### Vocal separation
+
+```bash
+curl -X POST "http://localhost:6300/v1/audio/separations" \
+  -F model=mel-roformer -F file=@song.flac -F response_format=flac
+```
+
+`{"sample_rate","duration","format","stems":[{"name":"vocals","b64_json"},{"name":"instrumental","b64_json"}]}`.
+Both stems have the input's sample rate and exact length and add up to it. Max 10
+minutes. `?sse=true` streams `progress` events and ends with `done` or `error`.
 
 ## Image Generation
 
@@ -316,6 +351,7 @@ curl -X DELETE http://localhost:6300/v1/videos/video_ID             # cancel and
 | `input_references` (repeated images) | `ref2v` |
 | `control_reference` video + `control_type` (+ image) | `control` |
 | `mode=retake` / `mode=extend` + video | explicit |
+| `mode=a2v` + `input_audio` (+ `input_reference` image) | explicit (audio-to-video, LTX-2.5) |
 
 Not every model supports every mode; unsupported fields are rejected with 400.
 
@@ -328,42 +364,6 @@ Not every model supports every mode; unsupported fields are rejected with 400.
 | MiniMax-H3 | t2v, i2v, flf2v, v2v and ref2v as references | Audio; 24 fps; 22 to 362 frames |
 | Bernini-R 1.3B / 14B | ref2v, v2v (+ references) | edits a video by instruction; 14B: 16 fps, ≤ 81 frames, ≤ 5 references. 1.3B: `v2v` takes no `size` (source decides), ≥ 25 frames above 12 steps |
 
-Job: `status` = `queued` → `in_progress` → `completed` | `failed`; `stage` says what an in-progress job does
-(`provisioning`, `downloading`, `waiting_memory`, `generating`, `postprocessing`); `error` = `{code, message}`.
-One job runs at a time. The first job of a model installs its engine env and downloads its weights, which can take
-hours. Finished jobs are deleted after `video_ttl_hours` (default 168).
-
-### Control mode and 3D scenes
-
-There is no separate 3D mode. `control` takes a **control video** that fixes camera, layout and motion, and the prompt
-(plus a start image) decides the look. The video is used **as sent**: nothing extracts depth, pose or edges from
-ordinary footage, so send the map matching `control_type`. Where it comes from (Blender, Unreal, another tool) does not
-matter to the API.
-
-| `control_type` | Send | LTX-2.5 | Wan VACE 1.3B |
-|---|---|---|---|
-| `layout` | grey clay/blocking animation | yes, needs a styled start image | no |
-| `depth` | depth video, near = white | yes | yes |
-| `pose` / `canny` | skeleton / edge video | yes | yes |
-| start image field | | `input_reference` (optional) | not possible; give looks via `input_references` |
-
-**3D scene to video** is a client-side helper on top of this: `scripts/previz_to_video.py` renders a Blender scene (clay + depth pass,
-`tools/blender/render_passes.py`), restyles the first frame through `/v1/images/edits` (`edit_mode: true`) and submits
-a `control` job:
-
-| `mode=a2v` + `input_audio` (+ `input_reference` image) | explicit (audio-to-video, LTX-2.5) |
-```bash
-~/.local/share/uv/tools/mlx-server/bin/python scripts/previz_to_video.py --blend scene.blend \
-  --model ltx-2.5 --style-prompt "how it should look" --prompt "what happens" --out renders/shot
-# --control depth works with wan-vace-1.3b too; --demo renders a built-in scene
-```
-
-A running job reserves the model's `memory_gb`: it evicts idle LLMs to fit, never interrupts a busy or protected one,
-and while it runs, requests for models that do not fit next to it get 503.
-
-## Dashboard (read-only, `GET` only)
-
-`http://localhost:6300/_dashboard/` is a technical dashboard: settings, models, live memory, request counts and, for the
 ### Audio-to-video (`a2v`): lip sync to speech or a song
 
 ```bash
@@ -388,6 +388,41 @@ curl -X POST http://localhost:6300/v1/videos \
 
 Measured on an M5 Max, 768x448, 4 s: fast ~50 s, fast with `separate_voice` ~80 s, high ~6.5 min.
 
+Job: `status` = `queued` → `in_progress` → `completed` | `failed`; `stage` says what an in-progress job does
+(`provisioning`, `downloading`, `waiting_memory`, `generating`, `postprocessing`); `error` = `{code, message}`.
+One job runs at a time. The first job of a model installs its engine env and downloads its weights, which can take
+hours. Finished jobs are deleted after `video_ttl_hours` (default 168).
+
+### Control mode and 3D scenes
+
+There is no separate 3D mode. `control` takes a **control video** that fixes camera, layout and motion, and the prompt
+(plus a start image) decides the look. The video is used **as sent**: nothing extracts depth, pose or edges from
+ordinary footage, so send the map matching `control_type`. Where it comes from (Blender, Unreal, another tool) does not
+matter to the API.
+
+| `control_type` | Send | LTX-2.5 | Wan VACE 1.3B |
+|---|---|---|---|
+| `layout` | grey clay/blocking animation | yes, needs a styled start image | no |
+| `depth` | depth video, near = white | yes | yes |
+| `pose` / `canny` | skeleton / edge video | yes | yes |
+| start image field | | `input_reference` (optional) | not possible; give looks via `input_references` |
+
+**3D scene to video** is a client-side helper on top of this: `scripts/previz_to_video.py` renders a Blender scene (clay + depth pass,
+`tools/blender/render_passes.py`), restyles the first frame through `/v1/images/edits` (`edit_mode: true`) and submits
+a `control` job:
+
+```bash
+~/.local/share/uv/tools/mlx-server/bin/python scripts/previz_to_video.py --blend scene.blend \
+  --model ltx-2.5 --style-prompt "how it should look" --prompt "what happens" --out renders/shot
+# --control depth works with wan-vace-1.3b too; --demo renders a built-in scene
+```
+
+A running job reserves the model's `memory_gb`: it evicts idle LLMs to fit, never interrupts a busy or protected one,
+and while it runs, requests for models that do not fit next to it get 503.
+
+## Dashboard (read-only, `GET` only)
+
+`http://localhost:6300/_dashboard/` is a technical dashboard: settings, models, live memory, request counts and, for the
 last N requests, prefill and decode tokens/s. **Never prompts or responses**: the numbers come from the mlx-vlm backends'
 own content-free `/v1/metrics` (polled every 5 s, also right before an eviction) and are kept in
 `~/.local/share/mlx/metrics.db`, so they survive restarts. Only mlx-vlm and mtplx models report per-request speeds (mlx-lm, omlx, audio and image do not); every model

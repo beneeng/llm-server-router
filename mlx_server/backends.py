@@ -380,13 +380,23 @@ class MlxVlmEmbedding(Backend):
 
 
 class MlxAudio(Backend):
-    """TTS / STT via mlx-audio (isolated venv)."""
+    """Speech, transcription and vocal separation via mlx-audio (isolated venv)."""
 
     name = "mlx-audio"
     env = "audio"
-    packages = ("mlx-audio", "fastapi", "uvicorn[standard]", "pydantic", "numpy", "python-multipart")
+    # Pinned: audio_families.py states what this release really does with each
+    # argument. Auto-provisioning only creates a missing env, so a bump needs
+    # `mlx install audio`.
+    packages = (
+        "mlx-audio==0.5.3", "mlx==0.32.2",
+        "sentencepiece==0.2.3",  # imported by mlx_audio.sts, not declared by it
+        "fastapi", "uvicorn[standard]", "pydantic", "numpy", "python-multipart",
+    )
     wrapper = "mlx_audio_wrapper.py"
     modalities = frozenset({"audio"})
+
+    def extra_flags(self, model: "ModelConfig") -> list[str]:
+        return ["--family", model.audio.family] if model.audio else []
 
 
 # One pin for every backend in the shared `image` env: the wrappers target this

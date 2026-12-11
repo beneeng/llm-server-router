@@ -12,17 +12,19 @@ from __future__ import annotations
 
 import argparse
 import gc
-import math
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 
-RATE = 44100  # of the separator
-CHUNK = 8 * RATE  # the length it was trained on
+# The separator is shared with the audio server and lives two levels up; this
+# file runs as a script, without mlx_server on the path.
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+from _melroformer import RATE, load_separator, overlap_add  # noqa: E402
+
 CONTEXT_SECONDS = 4.0  # decoded around the slice so its edges separate well
 MARGIN_SECONDS = 0.1  # the engine refuses audio shorter than the clip
 
@@ -61,44 +63,6 @@ def decode(source: Path, start: float, seconds: float) -> np.ndarray:
     return np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).T
 
 
-def overlap_add(
-    mix: np.ndarray, separate: Callable[[np.ndarray], np.ndarray], chunk: int = CHUNK
-) -> np.ndarray:
-    """Run `separate` over half-overlapping chunks and cross-fade the results.
-    Periodic Hann windows at 50 % overlap add up to exactly one."""
-    hop = chunk // 2
-    length = mix.shape[1]
-    count = math.ceil(length / hop) + 1
-    padded = np.zeros((mix.shape[0], (count + 1) * hop), dtype=np.float32)
-    # Half a chunk of silence in front, so the first samples are covered twice too.
-    padded[:, hop:hop + length] = mix
-    window = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(chunk) / chunk)).astype(np.float32)
-    out = np.zeros_like(padded)
-    for index in range(count):
-        at = index * hop
-        out[:, at:at + chunk] += separate(padded[:, at:at + chunk]) * window
-        print(f"[vocals] chunk {index + 1} of {count}", flush=True)
-    return out[:, hop:hop + length]
-
-
-def load_separator(directory: Path) -> Callable[[np.ndarray], np.ndarray]:
-    import mlx.core as mx
-    from mlx_audio.sts.models.mel_roformer import MelRoFormer, MelRoFormerConfig
-
-    model = MelRoFormer(MelRoFormerConfig.kim_vocal_2())
-    weights = dict(mx.load(str(directory / "model.safetensors")))
-    # Not from_pretrained: it ignores missing weights and would return noise.
-    model.load_weights(list(model.sanitize(weights).items()), strict=True)
-    model.eval()
-
-    def separate(chunk: np.ndarray) -> np.ndarray:
-        vocals = model(mx.array(chunk[None]))
-        mx.eval(vocals)
-        return np.array(vocals[0].astype(mx.float32))
-
-    return separate
-
-
 def isolate_vocals(model: Path, source: Path, start: float, seconds: float, target: Path) -> None:
     """Write the vocals of the slice, with a little silence or audio to spare."""
     lead = min(start, CONTEXT_SECONDS)
@@ -107,7 +71,10 @@ def isolate_vocals(model: Path, source: Path, start: float, seconds: float, targ
     if mix.shape[1] <= skip:
         sys.exit("the audio ends before the requested slice")
     print(f"[vocals] separating {mix.shape[1] / RATE:.1f}s of audio", flush=True)
-    vocals = overlap_add(mix, load_separator(model))
+    vocals = overlap_add(
+        mix, load_separator(model),
+        progress=lambda done, total: print(f"[vocals] chunk {done} of {total}", flush=True),
+    )
     wanted = round((seconds + MARGIN_SECONDS) * RATE)
     piece = vocals[:, skip:skip + wanted]
     piece = np.pad(piece, ((0, 0), (0, wanted - piece.shape[1])))

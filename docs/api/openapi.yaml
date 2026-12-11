@@ -104,6 +104,8 @@ paths:
                             Absent for models without toggles.
                           items:
                             $ref: "#/components/schemas/ImageToggle"
+                        audio:
+                          $ref: "#/components/schemas/AudioCapabilities"
 
   /v1/activity:
     get:
@@ -513,15 +515,24 @@ paths:
   /v1/audio/speech:
     post:
       operationId: createSpeech
-      summary: Text-to-speech
+      summary: Text-to-speech, with voice cloning
       description: >
-        Generates audio from text using a TTS model (e.g. Kokoro-82M).
-        Only works with models on the `mlx-audio` backend that have TTS
-        capability (auto-detected via `sample_rate` attribute, or forced
-        with `--type tts` in extra_args).
+        Generates audio from text (`backend: mlx-audio`).  What a model accepts
+        is in its `audio` block of `GET /v1/models`.  For models with that block
+        nothing is silently ignored: fields the model does not use and values
+        out of range are 400s.  A text longer than `max_input_chars` is a 400;
+        splitting long texts is the client's job.
 
-        Returns binary audio data directly (not wrapped in JSON).
-        Default format is MP3.
+        Voice cloning: send a sample of the voice as `ref_audio` (base64 of an
+        audio file).  `ref_text`, its transcript, improves the likeness on
+        models that announce `ref_text: true`.
+
+        Models without an `audio` block (e.g. Kokoro with preset voices) take
+        `voice`, `speed`, `temperature`, `top_p`, `top_k`, `lang_code` and
+        `instruct`; `ref_audio`, `ref_text` and `seed` are 400s there.
+
+        Returns the audio bytes.  The first request after a model start can take
+        several times longer than later ones.
       requestBody:
         required: true
         content:
@@ -530,21 +541,72 @@ paths:
               $ref: "#/components/schemas/SpeechRequest"
       responses:
         "200":
-          description: Audio bytes
+          description: Audio bytes in the requested `response_format`
           content:
             audio/mpeg:
-              schema:
-                type: string
-                format: binary
+              schema: {type: string, format: binary}
             audio/wav:
-              schema:
-                type: string
-                format: binary
+              schema: {type: string, format: binary}
             audio/flac:
-              schema:
-                type: string
-                format: binary
+              schema: {type: string, format: binary}
+            audio/ogg:
+              schema: {type: string, format: binary}
+            audio/pcm:
+              schema: {type: string, format: binary}
         "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+
+  # ──────────────────────── Audio: Source separation ────────────────────────
+
+  /v1/audio/separations:
+    post:
+      operationId: createSeparation
+      summary: Split audio into vocals and instrumental
+      description: >
+        Models with `audio.task: separation` (Mel-Band-RoFormer).  Both stems
+        have the sample rate and the exact length of the input and are aligned
+        with it; `instrumental` is the input minus `vocals`.  They are stereo
+        also for a mono input.  Input: wav, mp3, flac, ogg, aac, m4a or webm,
+        up to `max_input_seconds`.
+
+        With `?sse=true` the response is an event stream: `progress` events
+        (`step`, `total`, `percent`, `eta_seconds`), then `done` (the fields of
+        the JSON response) or `error` (`message`).  Through the router, closing
+        the connection only stops the work with `?sse=true`.
+      parameters:
+        - name: sse
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, model]
+              properties:
+                file: {type: string, format: binary}
+                model: {type: string, description: Model alias}
+                response_format:
+                  type: string
+                  enum: [wav, flac]
+                  default: wav
+                  description: Format of the stems (16 bit; both lossless)
+      responses:
+        "200":
+          description: The two stems
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SeparationResponse"
+            text/event-stream:
+              schema: {type: string}
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
           $ref: "#/components/responses/ApiError"
 
   # ──────────────────────────── Embeddings ────────────────────────────────
@@ -587,14 +649,11 @@ paths:
   /v1/audio/transcriptions:
     post:
       operationId: createTranscription
-      summary: Speech-to-text
+      summary: Speech-to-text, optionally with word timestamps
       description: >
-        Transcribes audio to text using an STT model (e.g. Whisper).
-        Only works with models on the `mlx-audio` backend that have STT
-        capability (no `sample_rate` attribute, or forced with
-        `--type stt` in extra_args).
-
-        Accepts multipart/form-data with the audio file.
+        Transcribes audio (`backend: mlx-audio`).  `verbose_json`, `prompt` and
+        `timestamp_granularities[]` need a model with an `audio` block of family
+        `whisper`; unknown fields are 400s.
       requestBody:
         required: true
         content:
@@ -611,24 +670,34 @@ paths:
                   description: Model alias
                 language:
                   type: string
-                  description: Optional language code
+                  description: ISO 639 code, e.g. de.  Detected if omitted.
                 response_format:
                   type: string
                   default: json
-                  enum: [json, text]
+                  enum: [json, text, verbose_json]
+                prompt:
+                  type: string
+                  description: Context for the model, e.g. spelling of names
+                "timestamp_granularities[]":
+                  type: array
+                  items: {type: string, enum: [segment, word]}
+                  description: >
+                    Needs `verbose_json`.  Segments are always returned; `word`
+                    adds the `words` list.
               required:
                 - file
                 - model
       responses:
         "200":
-          description: Transcription text
+          description: Transcription
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  text:
-                    type: string
+                oneOf:
+                  - type: object
+                    properties:
+                      text: {type: string}
+                  - $ref: "#/components/schemas/VerboseTranscription"
             text/plain:
               schema:
                 type: string
@@ -1085,8 +1154,11 @@ paths:
                         example: ok
                       type:
                         type: string
-                        description: "tts or stt (mlx-audio only)"
-                        enum: [tts, stt]
+                        description: "tts, stt or sts (separation); mlx-audio only"
+                        enum: [tts, stt, sts]
+                      family:
+                        type: string
+                        description: "mlx-audio models with an `audio` block"
 
 components:
   schemas:
@@ -1128,6 +1200,19 @@ components:
           type: string
           format: binary
           description: "Image: first frame.  Video: source video.  multipart only."
+        input_audio:
+          type: string
+          format: binary
+          description: >
+            Required for `a2v` (audio-to-video): the clip is generated to this
+            audio, with lips and motion following it, and gets it as its
+            soundtrack.  One file, at most 600 s; the clip uses the slice of
+            its own length (`seconds`) starting at
+            `extra_params.audio_start_seconds`.  A slice ending more than
+            0.05 s after the audio does is a 400.  Of a video file only the
+            first audio track is used; cover art is ignored.  The optional
+            `input_reference` image is the first frame.  The output audio is
+            the slice resampled to 48 kHz stereo AAC.  multipart only.
         last_frame:
           type: string
           format: binary
@@ -1206,19 +1291,6 @@ components:
       type: object
       properties:
         id: {type: string}
-        input_audio:
-          type: string
-          format: binary
-          description: >
-            Required for `a2v` (audio-to-video): the clip is generated to this
-            audio, with lips and motion following it, and gets it as its
-            soundtrack.  One file, at most 600 s; the clip uses the slice of
-            its own length (`seconds`) starting at
-            `extra_params.audio_start_seconds`.  A slice ending more than
-            0.05 s after the audio does is a 400.  Of a video file only the
-            first audio track is used; cover art is ignored.  The optional
-            `input_reference` image is the first frame.  The output audio is
-            the slice resampled to 48 kHz stereo AAC.  multipart only.
         object: {type: string, example: video}
         model: {type: string}
         status: {type: string, enum: [queued, in_progress, completed, failed]}
@@ -1595,31 +1667,131 @@ components:
         input:
           type: string
           description: Text to synthesize
-        voice:
-          type: string
-          description: Voice ID (e.g. af_heart for Kokoro)
-        speed:
-          type: number
-          default: 1.0
         response_format:
           type: string
           default: mp3
-          enum: [mp3, wav, flac, pcm]
-        temperature:
-          type: number
-        top_p:
-          type: number
-        top_k:
-          type: integer
+          enum: [mp3, wav, flac, opus, pcm]
+        ref_audio:
+          type: string
+          format: byte
+          description: >
+            Voice cloning: base64 of an audio file with the voice to speak with.
+            Required if `audio.voice_cloning` is `required`.
+        ref_text:
+          type: string
+          description: Transcript of `ref_audio` (models with `audio.ref_text`)
         lang_code:
           type: string
-          description: Language code (e.g. en-us)
+          description: One of `audio.languages`, e.g. de
+        seed:
+          type: integer
+          minimum: 0
+        temperature: {type: number}
+        top_p: {type: number}
+        top_k: {type: integer}
+        min_p: {type: number}
+        repetition_penalty: {type: number}
+        exaggeration: {type: number, description: Chatterbox}
+        cfg_weight: {type: number, description: Chatterbox}
+        cfg_value: {type: number, description: VoxCPM2}
+        inference_timesteps: {type: integer, description: VoxCPM2}
+        voice:
+          type: string
+          description: Preset voice ID (models without `audio` block, e.g. Kokoro)
+        speed:
+          type: number
+          default: 1.0
+          description: Models without `audio` block
         instruct:
           type: string
-          description: Voice instruction/style override
+          description: Models without `audio` block
       required:
         - model
         - input
+
+    AudioCapabilities:
+      type: object
+      description: >
+        What an audio model accepts.  Absent for models without an `audio` block
+        in the config.
+      required: [family, task, max_input_seconds]
+      properties:
+        family:
+          type: string
+          enum: [qwen3-tts, chatterbox, voxcpm2, whisper, mel-roformer]
+        task:
+          type: string
+          enum: [speech, transcription, separation]
+          description: >
+            Endpoint of the model: `/v1/audio/speech`, `/v1/audio/transcriptions`
+            or `/v1/audio/separations`
+        voice_cloning:
+          type: string
+          enum: [optional, required]
+        ref_text: {type: boolean}
+        seed: {type: boolean}
+        max_input_chars: {type: integer}
+        languages:
+          type: array
+          items: {type: string}
+        max_input_seconds:
+          type: integer
+          description: Limit of the audio input; for speech models of `ref_audio`
+        stems:
+          type: array
+          items: {type: string}
+        params:
+          type: object
+          description: Request fields of the model with type, default and range
+          additionalProperties:
+            type: object
+            properties:
+              type: {type: string, enum: [number, integer]}
+              default: {type: number}
+              min: {type: number}
+              max: {type: number}
+
+    VerboseTranscription:
+      type: object
+      properties:
+        task: {type: string, example: transcribe}
+        language: {type: string, example: de}
+        duration: {type: number, description: Seconds}
+        text: {type: string}
+        segments:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: integer}
+              start: {type: number}
+              end: {type: number}
+              text: {type: string}
+        words:
+          type: array
+          description: Only with `timestamp_granularities[]=word`
+          items:
+            type: object
+            properties:
+              word: {type: string}
+              start: {type: number}
+              end: {type: number}
+              probability: {type: number}
+
+    SeparationResponse:
+      type: object
+      properties:
+        created: {type: integer}
+        sample_rate: {type: integer}
+        duration: {type: number}
+        format: {type: string, enum: [wav, flac]}
+        stems:
+          type: array
+          items:
+            type: object
+            properties:
+              name: {type: string, enum: [vocals, instrumental]}
+              b64_json: {type: string, format: byte, description: The audio file}
 
     # ─────────────── Image ───────────────
     ImageGenRequest:

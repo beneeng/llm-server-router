@@ -36,7 +36,7 @@ def test_envs_and_packages():
     # main backends declare no install packages; optional ones do.
     assert BACKENDS["mlx-lm"].packages == ()
     assert MFLUX_PIN in BACKENDS["mflux"].packages
-    assert "mlx-audio" in BACKENDS["mlx-audio"].packages
+    assert "mlx-audio==0.5.3" in BACKENDS["mlx-audio"].packages
 
 
 def test_unknown_backend_rejected():

@@ -43,6 +43,10 @@ class Backend:
     accepts_image_input: bool = False
     # True if the engine takes slider LoRAs per request (ModelConfig.sliders).
     supports_sliders: bool = False
+    # The `audio.family` values (audio_families.FAMILIES) this engine serves,
+    # and whether a model must name one.
+    audio_families: frozenset[str] = frozenset()
+    needs_audio_family: bool = False
     # Path of the backend's own per-request metrics endpoint (polled by
     # metrics_poller), or None when it has none.
     metrics_path: str | None = None
@@ -103,13 +107,52 @@ class Backend:
         return sorted(self.modalities)[0] if self.modalities else "text"
 
 
-class JobBackend(Backend):
+class PinnedBackend(Backend):
+    """An engine whose env counts as ready only once a stamp matching the current
+    pins has been written, so a half-finished install or an outdated pin is
+    never used."""
+
+    STAMP = ".mlx-pins"
+
+    def pins(self) -> tuple[str, ...]:
+        """Everything that defines the env's content. A change reinstalls it."""
+        return (*self.packages, *(f"{k}={v}" for k, v in sorted(self.build_env.items())))
+
+    def _stamp_path(self) -> Path:
+        from . import manager
+
+        return manager.VENV_DIR / self.env / self.STAMP
+
+    def _pin_hash(self) -> str:
+        return hashlib.sha256("\n".join(self.pins()).encode()).hexdigest()
+
+    def installed(self) -> bool:
+        """Is the env's content there at all? Override for non-Python engines."""
+        return super().is_provisioned()
+
+    def is_provisioned(self) -> bool:
+        if not self.installed():
+            return False
+        try:
+            return self._stamp_path().read_text() == self._pin_hash()
+        except OSError:
+            return False
+
+    def install(self, log_fh: IO[str] | None = None) -> None:
+        """Fill the env. Override for engines that need more than pip."""
+        super().provision(log_fh)
+
+    def provision(self, log_fh: IO[str] | None = None) -> None:
+        self._stamp_path().unlink(missing_ok=True)
+        self.install(log_fh)
+        self._stamp_path().write_text(self._pin_hash())
+
+
+class JobBackend(PinnedBackend):
     """An engine that runs one process per request instead of serving HTTP.
 
     Used for video: a generation takes minutes to hours, so it is a job with its
-    own lifetime (see mlx_server/video/), not a proxied request. The env counts
-    as ready only once a stamp matching the current pins has been written, so a
-    half-finished install or an outdated pin is never used.
+    own lifetime (see mlx_server/video/), not a proxied request.
     """
 
     kind = "job"
@@ -119,8 +162,6 @@ class JobBackend(Backend):
     # Further envs some jobs of this engine need, for a helper whose pins clash
     # with the engine's. They serve no model, so they are not in BACKENDS.
     companions: tuple["JobBackend", ...] = ()
-
-    STAMP = ".mlx-pins"
 
     # ── engine hooks (every engine implements capabilities and command) ────
 
@@ -190,41 +231,6 @@ class JobBackend(Backend):
         """The line parser for one run. Override if progress needs state, e.g.
         several stages that each count from zero."""
         return self.parse_progress
-
-    # ── environment ────────────────────────────────────────────────────────
-
-    def pins(self) -> tuple[str, ...]:
-        """Everything that defines the env's content. A change reinstalls it."""
-        return (*self.packages, *(f"{k}={v}" for k, v in sorted(self.build_env.items())))
-
-    def _stamp_path(self) -> Path:
-        from . import manager
-
-        return manager.VENV_DIR / self.env / self.STAMP
-
-    def _pin_hash(self) -> str:
-        return hashlib.sha256("\n".join(self.pins()).encode()).hexdigest()
-
-    def installed(self) -> bool:
-        """Is the env's content there at all? Override for non-Python engines."""
-        return super().is_provisioned()
-
-    def is_provisioned(self) -> bool:
-        if not self.installed():
-            return False
-        try:
-            return self._stamp_path().read_text() == self._pin_hash()
-        except OSError:
-            return False
-
-    def install(self, log_fh: IO[str] | None = None) -> None:
-        """Fill the env. Override for engines that are not installed with pip."""
-        super().provision(log_fh)
-
-    def provision(self, log_fh: IO[str] | None = None) -> None:
-        self._stamp_path().unlink(missing_ok=True)
-        self.install(log_fh)
-        self._stamp_path().write_text(self._pin_hash())
 
     def build_args(self, model: "ModelConfig", port: int) -> list[str]:
         raise RuntimeError(

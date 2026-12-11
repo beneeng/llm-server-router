@@ -252,6 +252,16 @@ def start_router(cfg: ServerConfig) -> int:
     return proc.pid
 
 
+def _signal_group(pid: int, sig: int) -> None:
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+            return
+    except (ProcessLookupError, PermissionError):
+        pass
+    os.kill(pid, sig)
+
+
 def stop_process(name: str) -> bool:
     """SIGTERM a process by name. Returns True if it was running."""
     pids = _load_pids()
@@ -261,7 +271,10 @@ def stop_process(name: str) -> bool:
         _save_pids(pids)
         return False
 
-    os.kill(pid, signal.SIGTERM)
+    # A model leads its own process group; an engine it started (yue2) must not
+    # survive it. The router is signalled alone.
+    send = _signal_group if name != ROUTER_NAME else os.kill
+    send(pid, signal.SIGTERM)
     # Give it 5 s to exit gracefully, then SIGKILL
     for _ in range(50):
         time.sleep(0.1)
@@ -269,7 +282,7 @@ def stop_process(name: str) -> bool:
             break
     else:
         try:
-            os.kill(pid, signal.SIGKILL)
+            send(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 

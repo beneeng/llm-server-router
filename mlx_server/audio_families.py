@@ -16,15 +16,30 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class Param:
-    type: str  # "number" | "integer"
-    default: float
-    min: float
-    max: float
+    type: str  # "number" | "integer" | "boolean" | "enum"
+    default: object
+    min: float | None = None
+    max: float | None = None
+    choices: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MusicTask:
+    """One `task` of POST /v1/audio/music and what its request takes."""
+
+    audio: str | None = None  # the `file` upload: None | "optional" | "required"
+    lyrics: str = "optional"  # "optional" | "required"
+    duration: tuple[int, int] | None = None  # range of `duration` in seconds
+    score: bool = False  # takes an ABC `score`, which can replace `file`
+    tracks: tuple[str, ...] = ()  # instruments `tracks` may name
+    params: dict[str, Param] = field(default_factory=dict)
+    # The result lies on the sample grid of `file`, to be mixed with it.
+    aligned: bool = False
 
 
 @dataclass(frozen=True)
 class Family:
-    task: str  # "speech" | "transcription" | "separation"
+    task: str  # "speech" | "transcription" | "separation" | "conversion" | "music" | "edit"
     params: dict[str, Param] = field(default_factory=dict)
     # ISO 639-1 codes `lang_code`/`language` may name. Empty: not restricted
     # (transcription) or no such field (speech models without a language switch).
@@ -39,6 +54,15 @@ class Family:
     # Longer texts would be cut off by the model's token limit. Splitting is the
     # client's job.
     max_input_chars: int | None = None
+    # Limit of the second input of a voice conversion, the voice sample.
+    max_reference_seconds: int | None = None
+    # Music: the tasks, and limits of the style `prompt` and the `lyrics`.
+    music: dict[str, MusicTask] = field(default_factory=dict)
+    max_prompt_chars: int | None = None
+    max_lyrics_chars: int | None = None
+    min_input_seconds: int | None = None
+    # Serves POST /v1/audio/scores too: the melody of a recording as ABC notation.
+    scores: bool = False
 
 
 def _number(default: float, low: float, high: float) -> Param:
@@ -47,6 +71,10 @@ def _number(default: float, low: float, high: float) -> Param:
 
 def _integer(default: int, low: int, high: int) -> Param:
     return Param("integer", default, low, high)
+
+
+def _boolean(default: bool) -> Param:
+    return Param("boolean", default)
 
 
 _QWEN_LANGUAGES = {
@@ -59,7 +87,82 @@ _CHATTERBOX_LANGUAGES = (
     "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr", "zh",
 )
 
+_ACE_LANGUAGES = (
+    "ar", "az", "bg", "bn", "ca", "cs", "da", "de", "el", "en", "es", "fa", "fi", "fr", "he",
+    "hi", "hr", "ht", "hu", "id", "is", "it", "ja", "ko", "la", "lt", "ms", "ne", "nl", "no",
+    "pa", "pl", "pt", "ro", "ru", "sa", "sk", "sr", "sv", "sw", "ta", "te", "th", "tl", "tr",
+    "uk", "ur", "vi", "yue", "zh",
+)
+ACE_TRACKS = (
+    "vocals", "backing_vocals", "drums", "bass", "guitar", "keyboard", "percussion",
+    "strings", "synth", "brass", "woodwinds", "fx",
+)
+
+
+def _ace_step(*, complete: bool) -> Family:
+    tasks = {
+        "generate": MusicTask(duration=(10, 600)),
+        "cover": MusicTask(
+            audio="required",
+            # Share of the steps that follow the source; 1 stays close to it,
+            # lower values leave more room for the new style.
+            params={"audio_cover_strength": _number(0.4, 0.0, 1.0)},
+        ),
+    }
+    if complete:
+        # Builds instruments around a recording; only the base model can.
+        tasks["complete"] = MusicTask(audio="required", tracks=ACE_TRACKS, aligned=True)
+    return Family(
+        task="music",
+        music=tasks,
+        params={
+            "steps": _integer(50, 8, 100),
+            "guidance": _number(7.0, 1.0, 15.0),
+            "shift": _number(3.0, 1.0, 5.0),
+        },
+        languages=_ACE_LANGUAGES,
+        seeded=True,
+        min_input_seconds=6,
+        max_input_seconds=600,
+        max_prompt_chars=512,  # the model silently truncates beyond
+        max_lyrics_chars=4096,
+    )
+
+
 FAMILIES: dict[str, Family] = {
+    "ace-step": _ace_step(complete=False),
+    "ace-step-base": _ace_step(complete=True),
+    # Sings a song anew from its score: a cover keeps the melody, not the sound.
+    "yue2": Family(
+        task="music",
+        music={
+            "generate": MusicTask(
+                params={"cot": Param("enum", "full", choices=("off", "melody", "full"))}),
+            "cover": MusicTask(
+                audio="optional", score=True, lyrics="required",
+                # What the score fixes: the melody, or the chords too.
+                params={"cot": Param("enum", "melody", choices=("melody", "full"))},
+            ),
+        },
+        params={"steps": _integer(32, 8, 64)},
+        seeded=True,
+        scores=True,
+        max_input_seconds=360,
+        max_prompt_chars=1000,
+        max_lyrics_chars=4096,
+    ),
+    # Changes words, or follows another instruction, keeping the voice.
+    "auk": Family(
+        task="edit",
+        params={
+            # Which wording the model was trained on for a change of words.
+            "mode": Param("enum", "singing", choices=("singing", "speech")),
+            "steps": _integer(32, 8, 64),
+            "guidance": _number(2.0, 0.0, 5.0),
+        },
+        seeded=True,
+        max_input_seconds=15,  # input and output share the model's 30 s
+    ),
     "qwen3-tts": Family(
         task="speech",
         params={
@@ -106,6 +209,21 @@ FAMILIES: dict[str, Family] = {
     ),
     "whisper": Family(task="transcription", max_input_seconds=3600),
     "mel-roformer": Family(task="separation", max_input_seconds=600),
+    # Singing voice conversion (pitch conditioned); speech works too.
+    "seed-vc": Family(
+        task="conversion",
+        params={
+            "steps": _integer(30, 4, 100),
+            "cfg_rate": _number(0.7, 0.0, 1.0),
+            "semitone_shift": _integer(0, -24, 24),
+            # Move the pitch to the range of the reference voice. Good for
+            # speech, usually wrong for singing.
+            "auto_pitch": _boolean(False),
+        },
+        seeded=True,
+        max_input_seconds=600,
+        max_reference_seconds=25,  # the model never looks further
+    ),
 }
 
 
@@ -123,9 +241,38 @@ def describe(name: str) -> dict:
     out["max_input_seconds"] = family.max_input_seconds
     if family.task == "separation":
         out["stems"] = ["vocals", "instrumental"]
+    if family.task in ("conversion", "edit"):
+        out["seed"] = family.seeded
+    if family.task == "conversion":
+        out["max_reference_seconds"] = family.max_reference_seconds
+    if family.task == "music":
+        out["seed"] = family.seeded
+        out["scores"] = family.scores
+        out["max_prompt_chars"] = family.max_prompt_chars
+        out["max_lyrics_chars"] = family.max_lyrics_chars
+        out["tasks"] = {name: _describe_task(t) for name, t in family.music.items()}
+    if family.min_input_seconds:
+        out["min_input_seconds"] = family.min_input_seconds
     if family.params:
-        out["params"] = {
-            key: {"type": p.type, "default": p.default, "min": p.min, "max": p.max}
-            for key, p in family.params.items()
-        }
+        out["params"] = {key: _describe_param(p) for key, p in family.params.items()}
+    return out
+
+
+def _describe_task(task: MusicTask) -> dict:
+    out: dict = {"audio": task.audio, "lyrics": task.lyrics, "score": task.score}
+    if task.duration:
+        out["duration"] = {"min": task.duration[0], "max": task.duration[1]}
+    if task.tracks:
+        out["tracks"] = list(task.tracks)
+    if task.params:
+        out["params"] = {key: _describe_param(p) for key, p in task.params.items()}
+    return out
+
+
+def _describe_param(param: Param) -> dict:
+    out: dict = {"type": param.type, "default": param.default}
+    if param.min is not None:
+        out |= {"min": param.min, "max": param.max}
+    if param.choices:
+        out["choices"] = list(param.choices)
     return out

@@ -312,6 +312,14 @@ serves speech (voice cloning), transcription (word timestamps) or `/v1/audio/sep
 - `_melroformer.py` is shared with the LTX voice step (`video/engines/ltx_vocals_main.py`, `vocals` env). Weights are
   loaded strictly because `from_pretrained` ignores missing ones. `sentencepiece` is imported but not declared by
   mlx-audio.
+- **More engines, one env each** (`audio_backends.py`: `AudioEngine(PinnedBackend)`, `ModelConfig.audio.family` is required and must belong to the
+  backend; envs are reinstalled when a pin changes, engines without a pip package get a pinned checkout in `<env>/src`):
+  `seed-vc` (`/v1/audio/conversions`, GPL-3.0, archived upstream; DiT loaded strictly), `ace-step` (`/v1/audio/music`: ACE-Step 1.5 XL sft and base;
+  MLX diffusion only, the library's silent PyTorch fallback is replaced by an error; `cover_noise_strength`, `use_adg` and the 5 Hz LM are not exposed),
+  `yue2` (`/v1/audio/music` + `/v1/audio/scores`, CC BY-NC 4.0: documented only, never gated; runs `mlx-yue` per request as a child process, never its `cover`
+  subcommand, which has bugs - a cover is transcribe + generate), `auk` (`/v1/audio/edits`, MIT; whole-clip resynthesis, upstream's own lyric-edit demo
+  fails, German not claimed; `--bits 8` default). Every pin, revision and parameter range was read from the pinned source, not measured.
+- `manager.stop_process` signals a model's whole process group (models lead their own session), so a child such as `mlx-yue` dies with the wrapper.
 - Tests: `tests/test_audio_app.py` (fake models). With real weights, router untouched:
   `MLX_LIVE_AUDIO=1 pytest tests/test_audio_live.py -s`. Checked 2026-12-11 with a macOS `say` voice as reference:
   Whisper heard every word of a German sentence from all three TTS models. Voice likeness and sound quality were not

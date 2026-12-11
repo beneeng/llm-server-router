@@ -364,10 +364,11 @@ def test_bad_audio_blocks_fail_at_load(backend, audio):
 def test_every_family_describes_itself(family):
     out = describe(family)
 
-    assert out["task"] in ("speech", "transcription", "separation")
+    assert out["task"] in ("speech", "transcription", "separation", "conversion", "music", "edit")
     json.dumps(out)
     for name, param in out.get("params", {}).items():
-        assert param["min"] <= param["default"] <= param["max"], name
+        if "min" in param:
+            assert param["min"] <= param["default"] <= param["max"], name
 
 
 def test_models_list_carries_the_audio_block(monkeypatch):
@@ -430,3 +431,259 @@ def test_separations_pass_the_router(monkeypatch, query):
 
     assert r.status_code == 200, r.text
     assert '"instrumental"' in r.text
+
+
+# ── voice conversion ─────────────────────────────────────────────────────────
+
+class FakeConverter:
+    """Returns the source at another rate and a little short, like a real model."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def convert(self, source, reference, params, seed, progress):
+        self.calls.append({"params": params, "seed": seed})
+        progress(1, 1)
+        audio = _audio_io.decode(source, 44100, 1)
+        return audio[:, :-100], 44100
+
+
+def conversion(c, data=None, source=None, reference=None, query=""):
+    files = {"file": ("song.wav", source or wav_bytes(1.2345)),
+             "reference": ("voice.wav", reference or wav_bytes(2.0))}
+    return c.post(f"/v1/audio/conversions{query}", data={"model": "m", **(data or {})}, files=files)
+
+
+def test_conversion_keeps_the_sample_grid_of_the_source():
+    engine = FakeConverter()
+    source = wav_bytes(1.2345, 48000)
+
+    r = conversion(client("conversion", "seed-vc", engine),
+                   {"steps": "12", "auto_pitch": "true", "semitone_shift": "-3", "seed": "5"}, source)
+
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["sample_rate"] == 48000 and out["seed"] == 5
+    audio, rate = read_wav(base64.b64decode(out["b64_json"]))
+    assert audio.shape[1] == read_wav(source)[0].shape[1]
+    assert engine.calls[0] == {
+        "params": {"steps": 12, "cfg_rate": 0.7, "semitone_shift": -3, "auto_pitch": True}, "seed": 5}
+
+
+def test_a_missing_seed_is_drawn_and_reported():
+    engine = FakeConverter()
+
+    out = conversion(client("conversion", "seed-vc", engine)).json()
+
+    assert out["seed"] == engine.calls[0]["seed"]
+
+
+@pytest.mark.parametrize("data, message", [
+    ({"steps": "1000"}, "steps must be between"),
+    ({"steps": "many"}, "steps must be an integer"),
+    ({"auto_pitch": "yes"}, "auto_pitch must be true or false"),
+    ({"temperature": "1"}, "unknown field: temperature"),
+    ({"response_format": "mp3"}, "wav or flac"),
+])
+def test_conversion_rejections(data, message):
+    engine = FakeConverter()
+
+    r = conversion(client("conversion", "seed-vc", engine), data)
+
+    assert r.status_code == 400, r.text
+    assert message in r.json()["error"]["message"] and engine.calls == []
+
+
+def test_conversion_needs_both_files_and_a_short_reference():
+    c = client("conversion", "seed-vc", FakeConverter())
+
+    only_source = c.post("/v1/audio/conversions", data={"model": "m"},
+                         files={"file": ("a.wav", wav_bytes())})
+    too_long = conversion(c, reference=wav_bytes(26, 8000, 1))
+
+    assert only_source.status_code == 400 and "`reference`" in only_source.text
+    assert too_long.status_code == 400 and "25s" in too_long.text
+
+
+def test_new_engines_need_their_family():
+    with pytest.raises(ValidationError):
+        ModelConfig(name="v", source="Plachta/Seed-VC", backend="seed-vc")
+    with pytest.raises(ValidationError):
+        ModelConfig(name="v", source="x", backend="seed-vc", audio={"family": "whisper"})
+    model = ModelConfig(name="v", source="x", backend="seed-vc", audio={"family": "seed-vc"})
+    flags = model.resolve_backend().extra_flags(model)
+    assert flags[:2] == ["--family", "seed-vc"] and flags[2] == "--source"
+
+
+# ── music ────────────────────────────────────────────────────────────────────
+
+class FakeComposer:
+    def __init__(self):
+        self.calls: list = []
+
+    def music(self, request, source, progress):
+        self.calls.append((request, None if source is None else read_wav(source.read_bytes())))
+        progress(1, 2)
+        return tone(2.0, 48000), 48000, {}
+
+
+def music(c, data, audio=None, query=""):
+    files = {"file": ("a.wav", audio)} if audio else {}
+    # A multipart body also without a file, like `curl -F`.
+    files |= {key: (None, str(value)) for key, value in {"model": "m", **data}.items()}
+    return c.post(f"/v1/audio/music{query}", files=files)
+
+
+def test_generating_a_song():
+    engine = FakeComposer()
+
+    r = music(client("music", "ace-step", engine),
+              {"prompt": "German pop", "lyrics": "[verse]\nHallo", "language": "de", "duration": "30",
+               "steps": "20", "seed": "3"})
+
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["task"] == "generate" and out["seed"] == 3 and out["duration"] == pytest.approx(2.0)
+    request, source = engine.calls[0]
+    assert source is None and request.language == "de" and request.duration == 30
+    assert request.params == {"steps": 20, "guidance": 7.0, "shift": 3.0}
+
+
+def test_a_file_makes_it_a_cover():
+    engine = FakeComposer()
+
+    r = music(client("music", "ace-step", engine), {"prompt": "operetta"}, wav_bytes(7, 44100))
+
+    assert r.status_code == 200, r.text
+    request, (source, rate) = engine.calls[0]
+    assert request.task == "cover" and request.params["audio_cover_strength"] == 0.4
+    assert rate == 48000 and source.shape[0] == 2
+
+
+def test_completion_lines_up_with_the_recording():
+    r = music(client("music", "ace-step-base", FakeComposer()),
+              {"prompt": "band", "task": "complete", "tracks": "drums, bass"}, wav_bytes(7.5, 44100))
+
+    audio, rate = read_wav(base64.b64decode(r.json()["b64_json"]))
+    assert rate == 44100 and audio.shape[1] == round(7.5 * 44100)
+
+
+@pytest.mark.parametrize("data, with_file, message", [
+    ({}, False, "`prompt`"),
+    ({"prompt": "x" * 513}, False, "limit is 512"),
+    ({"prompt": "x", "task": "complete"}, True, "does not do task"),
+    ({"prompt": "x", "task": "cover"}, False, "needs `file`"),
+    ({"prompt": "x", "task": "generate"}, True, "takes no `file`"),
+    ({"prompt": "x", "audio_cover_strength": "0.5"}, False, "does not accept: audio_cover_strength"),
+    ({"prompt": "x", "duration": "30"}, True, "does not accept: duration"),
+    ({"prompt": "x", "duration": "5"}, False, "between 10 and 600"),
+    ({"prompt": "x", "language": "xx"}, False, "language must be one of"),
+    ({"prompt": "x", "cot": "full"}, False, "unknown field: cot"),
+])
+def test_music_rejections(data, with_file, message):
+    engine = FakeComposer()
+
+    r = music(client("music", "ace-step", engine), data, wav_bytes(7) if with_file else None)
+
+    assert r.status_code == 400, r.text
+    assert message in r.json()["error"]["message"] and engine.calls == []
+
+
+def test_a_source_that_is_too_short_is_refused():
+    r = music(client("music", "ace-step", FakeComposer()), {"prompt": "x"}, wav_bytes(3))
+
+    assert r.status_code == 400 and "at least 6 seconds" in r.text
+
+
+# ── melody scores ────────────────────────────────────────────────────────────
+
+class FakeYue(FakeComposer):
+    def score(self, source, progress):
+        progress(1, 1)
+        return "X:1\nK:C\nCDEF|"
+
+
+def test_melody_transcription():
+    r = client("music", "yue2", FakeYue()).post(
+        "/v1/audio/scores", data={"model": "m"}, files={"file": ("a.wav", wav_bytes())})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["score"].startswith("X:1")
+
+
+def test_only_models_that_can_transcribe_melodies_do():
+    r = client("music", "ace-step", FakeComposer()).post(
+        "/v1/audio/scores", data={"model": "m"}, files={"file": ("a.wav", wav_bytes())})
+
+    assert r.status_code == 400
+
+
+def test_a_cover_from_a_score_needs_no_audio():
+    engine = FakeYue()
+
+    r = music(client("music", "yue2", engine),
+              {"task": "cover", "prompt": "jazz", "lyrics": "la", "score": "X:1\nK:C\nC|"})
+
+    assert r.status_code == 200, r.text
+    request, source = engine.calls[0]
+    assert source is None and request.score.startswith("X:1") and request.params["cot"] == "melody"
+
+
+@pytest.mark.parametrize("data, with_file, message", [
+    ({"task": "cover", "prompt": "x", "lyrics": "la"}, False, "either `file` or `score`"),
+    ({"task": "cover", "prompt": "x", "lyrics": "la", "score": "X:1"}, True, "either `file` or `score`"),
+    ({"task": "cover", "prompt": "x"}, True, "needs `lyrics`"),
+    ({"task": "cover", "prompt": "x", "lyrics": "la", "cot": "off"}, True, "cot must be one of"),
+    ({"prompt": "x", "language": "de"}, False, "does not accept: language"),
+])
+def test_yue_rejections(data, with_file, message):
+    r = music(client("music", "yue2", FakeYue()), data, wav_bytes(7) if with_file else None)
+
+    assert r.status_code == 400, r.text
+    assert message in r.json()["error"]["message"]
+
+
+# ── editing ──────────────────────────────────────────────────────────────────
+
+class FakeEditor:
+    def __init__(self):
+        self.calls: list = []
+
+    def edit(self, source, request, seconds, progress):
+        self.calls.append((request, seconds))
+        return tone(seconds + 0.013, 24000, 1), 24000  # the model rounds up
+
+
+def edit_request(c, data, audio=None):
+    return c.post("/v1/audio/edits", data={"model": "m", **data},
+                  files={"file": ("a.wav", audio or wav_bytes(3.21, 44100))})
+
+
+def test_changing_words_keeps_the_length():
+    engine = FakeEditor()
+
+    r = edit_request(client("edit", "auk", engine), {"old_text": "sieben", "new_text": "neun"})
+
+    assert r.status_code == 200, r.text
+    audio, rate = read_wav(base64.b64decode(r.json()["b64_json"]))
+    assert rate == 44100 and audio.shape[1] == round(3.21 * 44100)
+    assert engine.calls[0][0].instruction == 'Change "sieben" to "neun" in the vocal recording.'
+
+
+def test_a_free_instruction_with_its_own_length():
+    engine = FakeEditor()
+
+    r = edit_request(client("edit", "auk", engine),
+                     {"instruction": "Adjust the speech speed to 0.5x.", "duration": "6"})
+
+    assert r.json()["duration"] == pytest.approx(6.0)
+    assert engine.calls[0][1] == 6.0
+
+
+@pytest.mark.parametrize("data", [
+    {}, {"old_text": "a"}, {"old_text": "a", "new_text": "b", "instruction": "c"},
+])
+def test_an_edit_needs_one_kind_of_instruction(data):
+    r = edit_request(client("edit", "auk", FakeEditor()), data)
+
+    assert r.status_code == 400 and "either" in r.text

@@ -70,7 +70,7 @@ OpenAI-compatible response (`data[i].embedding`). `input` is a string or a list 
 ## Audio
 
 `GET /v1/models` tells what an audio model does, in its `audio` block: `task`
-(`speech` | `transcription` | `separation`), `voice_cloning`, `languages`,
+(`speech` | `transcription` | `separation` | `conversion` | `music` | `edit`), `voice_cloning`, `languages`,
 `max_input_chars`, `max_input_seconds` and `params` (type, default, min, max).
 Everything is synchronous. Fields a model does not use are 400s, not ignored.
 
@@ -79,6 +79,9 @@ Everything is synchronous. Fields a model does not use are 400s, not ignored.
 | `qwen3-tts`, `chatterbox`, `voxcpm2` | `POST /v1/audio/speech` |
 | `whisper-large`, `whisper-turbo` | `POST /v1/audio/transcriptions` |
 | `mel-roformer` | `POST /v1/audio/separations` |
+| `seed-vc` | `POST /v1/audio/conversions` |
+| `ace-step`, `ace-step-base`, `yue2` | `POST /v1/audio/music` (`yue2` also `/v1/audio/scores`) |
+| `auk` | `POST /v1/audio/edits` |
 
 ### Speech and voice cloning
 
@@ -123,6 +126,40 @@ curl -X POST "http://localhost:6300/v1/audio/separations" \
 `{"sample_rate","duration","format","stems":[{"name":"vocals","b64_json"},{"name":"instrumental","b64_json"}]}`.
 Both stems have the input's sample rate and exact length and add up to it. Max 10
 minutes. `?sse=true` streams `progress` events and ends with `done` or `error`.
+
+### Voice conversion, music, editing
+
+All three return `{"created","sample_rate","duration","format","b64_json","seed",...}` (`response_format`
+wav|flac), accept `seed` and `?sse=true`, and reject fields a model does not take. The model's `audio.params`
+and `audio.tasks` in `GET /v1/models` list the fields, defaults and ranges.
+
+```bash
+# the recording in another voice (Seed-VC, singing capable); result has the length of file
+curl -X POST http://localhost:6300/v1/audio/conversions \
+  -F model=seed-vc -F file=@song-vocals.wav -F reference=@target-voice.wav -F semitone_shift=0
+
+# a song from style and lyrics (ACE-Step); duration 10-600 s
+curl -X POST http://localhost:6300/v1/audio/music \
+  -F model=ace-step -F task=generate -F prompt="Deutscher Pop, 100 bpm" -F lyrics="[verse]..." -F language=de -F duration=120
+
+# the same recording in a new style (task=cover; ACE-Step keeps the structure)
+curl -X POST http://localhost:6300/v1/audio/music -F model=ace-step -F file=@song.mp3 -F prompt="Jazz trio"
+
+# instruments around a recording (ACE-Step base model, task=complete; result lies on file's sample grid)
+curl -X POST http://localhost:6300/v1/audio/music -F model=ace-step-base -F task=complete -F file=@vocals.wav \
+  -F prompt="Warm band" -F tracks=drums,bass,guitar
+
+# YuE2: melody as ABC, then a cover that sings new lyrics to that melody (edit the score in between)
+curl -X POST http://localhost:6300/v1/audio/scores -F model=yue2 -F file=@song.mp3
+curl -X POST http://localhost:6300/v1/audio/music -F model=yue2 -F task=cover -F score="$ABC" -F prompt="Soul" -F lyrics="..."
+
+# change words in a voice recording, keeping the voice (AuK; up to 15 s)
+curl -X POST http://localhost:6300/v1/audio/edits -F model=auk -F file=@clip.wav -F old_text="sieben" -F new_text="neun"
+```
+
+Limits: ACE-Step prompt 512 and lyrics 4096 characters, file 6-600 s; YuE2 about 6 minutes of output; AuK
+rewrites the whole clip (small differences everywhere; sung lyrics often do not change; only English/Mandarin
+are claimed by its authors). Results of music tasks are 48 kHz stereo. Sound quality is not judged by the server.
 
 ## Image Generation
 

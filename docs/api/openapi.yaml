@@ -609,6 +609,219 @@ paths:
         "500":
           $ref: "#/components/responses/ApiError"
 
+  /v1/audio/conversions:
+    post:
+      operationId: createConversion
+      summary: Sing or say a recording in another voice
+      description: >
+        Models with `audio.task: conversion` (Seed-VC, singing capable).  The
+        content, melody and timing of `file` stay, the voice becomes that of
+        `reference` (a sample of the target voice, up to
+        `max_reference_seconds`).  The result has the sample rate and exact length
+        of `file`.  Parameters of the model (`steps`, `cfg_rate`,
+        `semitone_shift`, `auto_pitch`) are listed in `GET /v1/models`; fields a
+        model does not have are 400s.
+
+        With `?sse=true` the response is an event stream: `progress` events
+        (`step`, `total`, `percent`, `eta_seconds`), then `done` (the fields of
+        the JSON response) or `error` (`message`).  Through the router, closing
+        the connection only stops the work with `?sse=true`.
+      parameters:
+        - name: sse
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, reference, model]
+              properties:
+                file: {type: string, format: binary}
+                reference: {type: string, format: binary}
+                model: {type: string, description: Model alias}
+                response_format: {type: string, enum: [wav, flac], default: wav}
+                seed: {type: integer, description: Random if omitted; returned in the response}
+                steps: {type: integer}
+                cfg_rate: {type: number}
+                semitone_shift: {type: integer}
+                auto_pitch: {type: boolean}
+      responses:
+        "200":
+          description: The result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioResult"
+            text/event-stream:
+              schema: {type: string}
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+
+  /v1/audio/music:
+    post:
+      operationId: createMusic
+      summary: Compose, cover or complete music
+      description: >
+        Models with `audio.task: music` (ACE-Step, YuE2).  `task` selects what
+        happens, `audio.tasks` of `GET /v1/models` lists per task what is
+        required (`file`, `lyrics`, `score`), its limits and parameters; anything
+        a task does not take is a 400.  Without `task`: `cover` if `file` is
+        sent, else `generate`.
+
+        `generate` makes a song from `prompt` (style) and `lyrics` (empty for
+        instrumental).  `cover` re-renders `file` in the style of `prompt` (ACE-Step
+        keeps structure, YuE2 keeps only the melody and sings `lyrics` to it; for
+        YuE2 a `score` can replace `file`).  `complete` (ACE-Step base model)
+        builds the `tracks` around `file`; the result lies on the sample grid
+        of `file`, to be mixed with it.  The result is 48 kHz stereo (aligned
+        results: that of `file`).
+
+        With `?sse=true` the response is an event stream: `progress` events
+        (`step`, `total`, `percent`, `eta_seconds`), then `done` (the fields of
+        the JSON response) or `error` (`message`).  Through the router, closing
+        the connection only stops the work with `?sse=true`.
+      parameters:
+        - name: sse
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [model, prompt]
+              properties:
+                file: {type: string, format: binary, description: Audio to cover or complete}
+                model: {type: string, description: Model alias}
+                response_format: {type: string, enum: [wav, flac], default: wav}
+                seed: {type: integer, description: Random if omitted; returned in the response}
+                task: {type: string, enum: [generate, cover, complete]}
+                prompt: {type: string, description: Style description}
+                lyrics: {type: string}
+                language: {type: string, description: ISO 639-1 code of the lyrics (ACE-Step)}
+                duration: {type: integer, description: Seconds (generate)}
+                score: {type: string, description: ABC notation, instead of file (YuE2 cover)}
+                tracks: {type: string, description: Comma separated instruments (complete)}
+                steps: {type: integer}
+                guidance: {type: number}
+                shift: {type: number}
+                audio_cover_strength: {type: number}
+                cot: {type: string, enum: [off, melody, full]}
+      responses:
+        "200":
+          description: The result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioResult"
+            text/event-stream:
+              schema: {type: string}
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+
+  /v1/audio/scores:
+    post:
+      operationId: createScore
+      summary: The melody of a recording as ABC notation
+      description: >
+        Models with `audio.scores: true` (YuE2, SheetSage2).  Returns
+        `{"created", "score"}`.  The score can be edited and sent to
+        `/v1/audio/music` (`task=cover`, `score=...`).  `?sse=true` streams
+        progress as for the other audio endpoints.
+      parameters:
+        - name: sse
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, model]
+              properties:
+                file: {type: string, format: binary}
+                model: {type: string}
+      responses:
+        "200":
+          description: The score
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  created: {type: integer}
+                  score: {type: string}
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+
+  /v1/audio/edits:
+    post:
+      operationId: createEdit
+      summary: Change a voice recording by instruction
+      description: >
+        Models with `audio.task: edit` (AuK).  Send either `old_text` and
+        `new_text` (replace words) or a free `instruction` (for example "Adjust
+        the speech speed to 0.5x."; AuK's cookbook lists what it was trained
+        on).  The whole clip is rendered again, so the result differs slightly
+        everywhere; replacing sung words often fails.  The result has the sample
+        rate of `file` and its length, unless `duration` (1 to 20 s) is sent.
+        `file` is at most `max_input_seconds` long.
+
+        With `?sse=true` the response is an event stream: `progress` events
+        (`step`, `total`, `percent`, `eta_seconds`), then `done` (the fields of
+        the JSON response) or `error` (`message`).  Through the router, closing
+        the connection only stops the work with `?sse=true`.
+      parameters:
+        - name: sse
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, model]
+              properties:
+                file: {type: string, format: binary}
+                model: {type: string, description: Model alias}
+                response_format: {type: string, enum: [wav, flac], default: wav}
+                seed: {type: integer, description: Random if omitted; returned in the response}
+                old_text: {type: string}
+                new_text: {type: string}
+                instruction: {type: string}
+                duration: {type: number}
+                mode: {type: string, enum: [singing, speech], description: Wording used for old_text/new_text}
+                steps: {type: integer}
+                guidance: {type: number}
+      responses:
+        "200":
+          description: The result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioResult"
+            text/event-stream:
+              schema: {type: string}
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+
   # ──────────────────────────── Embeddings ────────────────────────────────
 
   /v1/embeddings:
@@ -1718,13 +1931,14 @@ components:
       properties:
         family:
           type: string
-          enum: [qwen3-tts, chatterbox, voxcpm2, whisper, mel-roformer]
+          enum: [qwen3-tts, chatterbox, voxcpm2, whisper, mel-roformer, seed-vc, ace-step, ace-step-base, yue2, auk]
         task:
           type: string
-          enum: [speech, transcription, separation]
+          enum: [speech, transcription, separation, conversion, music, edit]
           description: >
-            Endpoint of the model: `/v1/audio/speech`, `/v1/audio/transcriptions`
-            or `/v1/audio/separations`
+            Endpoint of the model: `/v1/audio/speech`, `/v1/audio/transcriptions`,
+            `/v1/audio/separations`, `/v1/audio/conversions`, `/v1/audio/music`
+            or `/v1/audio/edits`
         voice_cloning:
           type: string
           enum: [optional, required]
@@ -1740,16 +1954,58 @@ components:
         stems:
           type: array
           items: {type: string}
-        params:
+        max_reference_seconds: {type: integer, description: Conversion - limit of `reference`}
+        min_input_seconds: {type: integer}
+        scores: {type: boolean, description: Music - also serves `/v1/audio/scores`}
+        max_prompt_chars: {type: integer}
+        max_lyrics_chars: {type: integer}
+        tasks:
           type: object
-          description: Request fields of the model with type, default and range
+          description: Music - what each `task` takes
           additionalProperties:
             type: object
             properties:
-              type: {type: string, enum: [number, integer]}
-              default: {type: number}
-              min: {type: number}
-              max: {type: number}
+              audio: {type: string, enum: [optional, required], nullable: true, description: The `file` upload}
+              lyrics: {type: string, enum: [optional, required]}
+              score: {type: boolean, description: Takes an ABC `score`}
+              duration:
+                type: object
+                properties:
+                  min: {type: integer}
+                  max: {type: integer}
+              tracks: {type: array, items: {type: string}}
+              params:
+                type: object
+                additionalProperties: {$ref: "#/components/schemas/AudioParam"}
+        params:
+          type: object
+          description: Request fields of the model with type, default and range
+          additionalProperties: {$ref: "#/components/schemas/AudioParam"}
+
+    AudioParam:
+      type: object
+      properties:
+        type: {type: string, enum: [number, integer, boolean, enum]}
+        default: {}
+        min: {type: number}
+        max: {type: number}
+        choices: {type: array, items: {type: string}}
+
+    AudioResult:
+      type: object
+      description: One piece of audio, as returned by conversions, music and edits
+      properties:
+        created: {type: integer}
+        sample_rate: {type: integer}
+        duration: {type: number}
+        format: {type: string, enum: [wav, flac]}
+        b64_json: {type: string, format: byte, description: The audio file}
+        seed: {type: integer, description: The seed used}
+        task: {type: string, description: Music}
+        instruction: {type: string, description: Edits - what the model was told}
+        score: {type: string, description: YuE2 - the ABC notation sung}
+        truncated: {type: boolean, description: YuE2 - the song hit the model's length limit}
+        score_truncated: {type: boolean, description: YuE2 - the transcription of `file` stopped early}
 
     VerboseTranscription:
       type: object

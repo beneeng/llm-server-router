@@ -234,9 +234,19 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_audio(self) -> "ModelConfig":
-        if self.audio is not None and self.backend != "mlx-audio":
+        backend = BACKENDS[self.backend]
+        if self.audio is None:
+            if backend.needs_audio_family:
+                raise ValueError(
+                    f"Model {self.name!r}: backend {self.backend!r} needs `audio: {{family: ...}}`, "
+                    f"one of {sorted(backend.audio_families)}"
+                )
+            return self
+        if self.audio.family not in backend.audio_families:
+            valid = sorted(backend.audio_families) or "none: this is not an audio backend"
             raise ValueError(
-                f"Model {self.name!r}: an `audio:` block is only valid for the mlx-audio backend"
+                f"Model {self.name!r}: backend {self.backend!r} does not serve the audio family "
+                f"{self.audio.family!r}. Valid: {valid}"
             )
         return self
 

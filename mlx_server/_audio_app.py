@@ -25,6 +25,7 @@ import base64
 import concurrent.futures
 import json
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -42,18 +43,24 @@ import _audio_io as audio_io
 import _melroformer
 from _audio_io import InputError
 from _wrapper_base import add_health, error_response, log_rejection
-from audio_families import FAMILIES, Family
+from audio_families import FAMILIES, Family, Param
 
 LABEL = "mlx-audio"
 _SPEECH_BASE = {"model", "input", "response_format"}
 # Without a family: what is passed to the model as is.
 _PLAIN_SPEECH = ("voice", "speed", "temperature", "top_p", "top_k", "lang_code", "instruct")
 _NEEDS_FAMILY = ("ref_audio", "ref_text", "seed")
-_TYPES = {"speech": "tts", "transcription": "stt", "separation": "sts"}
+_TYPES = {
+    "speech": "tts", "transcription": "stt", "separation": "sts", "conversion": "sts", "music": "music",
+    "edit": "sts",
+}
 _ENDPOINTS = {
     "speech": "/v1/audio/speech",
     "transcription": "/v1/audio/transcriptions",
     "separation": "/v1/audio/separations",
+    "conversion": "/v1/audio/conversions",
+    "music": "/v1/audio/music",
+    "edit": "/v1/audio/edits",
 }
 _MAX_REFERENCE_BYTES = 50 * 1024 * 1024
 
@@ -79,6 +86,164 @@ class Aborted(Exception):
 
 class BadResult(RuntimeError):
     pass
+
+
+def check_param(name: str, param: Param, value: object) -> object:
+    if param.type == "boolean":
+        if not isinstance(value, bool):
+            raise InputError(f"{name} must be true or false")
+    elif param.type == "enum":
+        if value not in param.choices:
+            raise InputError(f"{name} must be one of {', '.join(param.choices)}")
+    else:
+        wanted = int if param.type == "integer" else (int, float)
+        if isinstance(value, bool) or not isinstance(value, wanted):
+            raise InputError(f"{name} must be {'an integer' if param.type == 'integer' else 'a number'}")
+        if not param.min <= value <= param.max:
+            raise InputError(f"{name} must be between {param.min:g} and {param.max:g}")
+    return value
+
+
+def check_seed(seed: object) -> int:
+    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32:
+        raise InputError("seed must be an integer from 0 to 4294967295")
+    return seed
+
+
+def from_form(name: str, kind: str, text: str) -> object:
+    """A multipart field as the type it stands for."""
+    if kind == "boolean":
+        if text not in ("true", "false"):
+            raise InputError(f"{name} must be true or false")
+        return text == "true"
+    if kind in ("integer", "number"):
+        try:
+            value = int(text) if kind == "integer" else float(text)
+        except ValueError:
+            raise InputError(f"{name} must be {'an integer' if kind == 'integer' else 'a number'}") from None
+        return value
+    return text
+
+
+def form_params(
+    family: Family, fields: dict[str, list[str]], extra: dict[str, Param] | None = None,
+) -> tuple[dict, int]:
+    """The model's parameters from form fields, defaults filled in, and the seed
+    (a random one if none was sent, so that every result can be repeated)."""
+    params = {}
+    for name, param in (family.params | (extra or {})).items():
+        value = from_form(name, param.type, fields[name][0]) if name in fields else param.default
+        params[name] = check_param(name, param, value)
+    if "seed" in fields:
+        return params, check_seed(from_form("seed", "integer", fields["seed"][0]))
+    return params, secrets.randbelow(2**32)
+
+
+@dataclass(frozen=True)
+class Music:
+    task: str
+    prompt: str
+    lyrics: str
+    language: str | None
+    duration: int | None
+    score: str | None
+    tracks: tuple[str, ...]
+    params: dict
+    seed: int
+
+
+_MUSIC_BASE = {"model", "task", "prompt", "response_format", "seed"}
+
+
+def parse_music(fields: dict[str, list[str]], has_file: bool, family_name: str) -> Music:
+    family = FAMILIES[family_name]
+    one = {key: values[0] for key, values in fields.items()}
+    name = one.get("task") or ("cover" if has_file else "generate")
+    task = family.music.get(name)
+    if task is None:
+        raise InputError(f"{family_name} does not do task {name!r}; it does {', '.join(family.music)}")
+
+    allowed = _MUSIC_BASE | set(family.params) | set(task.params) | {"lyrics"}
+    if family.languages:
+        allowed.add("language")
+    if task.duration:
+        allowed.add("duration")
+    if task.score:
+        allowed.add("score")
+    if task.tracks:
+        allowed.add("tracks")
+    unknown = sorted(set(one) - allowed)
+    if unknown:
+        raise InputError(f"task {name!r} of {family_name} does not accept: {', '.join(unknown)}")
+
+    prompt = one.get("prompt", "").strip()
+    if not prompt:
+        raise InputError("`prompt` (a description of the style) is required")
+    lyrics = one.get("lyrics", "").strip()
+    if task.lyrics == "required" and not lyrics:
+        raise InputError(f"task {name!r} needs `lyrics`")
+    for field_name, value, limit in (
+        ("prompt", prompt, family.max_prompt_chars), ("lyrics", lyrics, family.max_lyrics_chars),
+    ):
+        if limit and len(value) > limit:
+            raise InputError(f"`{field_name}` has {len(value)} characters, the limit is {limit}")
+
+    score = one.get("score", "").strip() or None
+    if task.audio is None and has_file:
+        raise InputError(f"task {name!r} takes no `file`")
+    if task.audio == "required" and not has_file:
+        raise InputError(f"task {name!r} needs `file`, the audio to work on")
+    if task.audio == "optional" and has_file == bool(score):
+        raise InputError(f"task {name!r} needs either `file` or `score`")
+
+    language = one.get("language") or None
+    if language and language not in family.languages:
+        raise InputError(f"language must be one of {', '.join(family.languages)}")
+    duration = None
+    if "duration" in one:
+        duration = from_form("duration", "integer", one["duration"])
+        if not task.duration[0] <= duration <= task.duration[1]:
+            raise InputError(f"duration must be between {task.duration[0]} and {task.duration[1]} seconds")
+    tracks = tuple(t.strip() for t in one.get("tracks", "").split(",") if t.strip())
+    if set(tracks) - set(task.tracks):
+        raise InputError(f"tracks must be a comma separated list of {', '.join(task.tracks)}")
+    params, seed = form_params(family, fields, task.params)
+    return Music(name, prompt, lyrics, language, duration, score, tracks, params, seed)
+
+
+# What AuK understands as a change of words (its cookbook).
+_REPLACE = {
+    "singing": 'Change "{old}" to "{new}" in the vocal recording.',
+    "speech": "Replace '{old}' with '{new}'.",
+}
+
+
+@dataclass(frozen=True)
+class Edit:
+    instruction: str
+    duration: float | None  # of the result; None: that of the input
+    params: dict
+    seed: int
+
+
+def parse_edit(fields: dict[str, list[str]], family_name: str) -> Edit:
+    one = {key: values[0].strip() for key, values in fields.items()}
+    params, seed = form_params(FAMILIES[family_name], fields)
+    old, new, instruction = one.get("old_text"), one.get("new_text"), one.get("instruction")
+    if instruction and not (old or new):
+        pass
+    elif old and new and not instruction:
+        instruction = _REPLACE[params["mode"]].format(old=old, new=new)
+    else:
+        raise InputError("send either `old_text` and `new_text`, or `instruction`")
+    if len(instruction) > 1000:
+        raise InputError("the instruction is longer than 1000 characters")
+    duration = None
+    if "duration" in one:
+        duration = from_form("duration", "number", one["duration"])
+        if not 1 <= duration <= 20:
+            raise InputError("duration must be between 1 and 20 seconds")
+    return Edit(instruction, duration, params, seed)
 
 
 @dataclass(frozen=True)
@@ -127,13 +292,7 @@ def parse_speech(body: object, family_name: str | None) -> Speech:
 
     arguments: dict = {"verbose": False}
     for name, param in family.params.items():
-        value = body.get(name, param.default)
-        wanted = int if param.type == "integer" else (int, float)
-        if isinstance(value, bool) or not isinstance(value, wanted):
-            raise InputError(f"{name} must be {'an integer' if param.type == 'integer' else 'a number'}")
-        if not param.min <= value <= param.max:
-            raise InputError(f"{name} must be between {param.min:g} and {param.max:g}")
-        arguments[name] = value
+        arguments[name] = check_param(name, param, body.get(name, param.default))
 
     if "lang_code" in body:
         code = body["lang_code"]
@@ -159,8 +318,8 @@ def parse_speech(body: object, family_name: str | None) -> Speech:
         arguments["ref_text"] = body["ref_text"]
 
     seed = body.get("seed")
-    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32):
-        raise InputError("seed must be an integer from 0 to 4294967295")
+    if seed is not None:
+        check_seed(seed)
     return Speech(text, response_format, arguments, reference, seed)
 
 
@@ -234,8 +393,7 @@ def separate(loaded: Loaded, upload: Path, response_format: str,
         raise BadResult("the model returned invalid samples: numerical failure, not a result")
     # Back to the input's rate and length, so both stems line up with the original
     # and add up to it.
-    vocals = audio_io.resample(vocals, _melroformer.RATE, rate)[:, :length]
-    vocals = np.pad(vocals, ((0, 0), (0, length - vocals.shape[1])))
+    vocals = fit(vocals, _melroformer.RATE, rate, length)
     stems = {"vocals": vocals, "instrumental": mix - vocals}
     return {
         "created": int(time.time()),
@@ -248,6 +406,73 @@ def separate(loaded: Loaded, upload: Path, response_format: str,
             for name, samples in stems.items()
         ],
     }
+
+
+def fit(samples: np.ndarray, rate: int, target_rate: int, length: int) -> np.ndarray:
+    """At `target_rate` and exactly `length` samples: the grid of the input."""
+    samples = audio_io.resample(samples, rate, target_rate)[:, :length]
+    return np.pad(samples, ((0, 0), (0, length - samples.shape[1])))
+
+
+def audio_result(samples: np.ndarray, rate: int, response_format: str, **extra) -> dict:
+    """The response of an endpoint that creates one piece of audio."""
+    if not np.isfinite(samples).all() or not samples.any():
+        raise BadResult("the model returned silence or invalid samples: numerical failure, not a result")
+    return {
+        "created": int(time.time()),
+        "sample_rate": rate,
+        "duration": round(samples.shape[1] / rate, 3),
+        "format": response_format,
+        "b64_json": base64.b64encode(audio_io.encode(samples, rate, response_format)).decode(),
+        **extra,
+    }
+
+
+def convert(loaded: Loaded, source: Path, reference: Path, params: dict, seed: int,
+            response_format: str, progress: Callable[[int, int], None]) -> dict:
+    """The source in the reference's voice, on the source's sample grid."""
+    info = audio_io.probe(source, "file", loaded.family.max_input_seconds)
+    audio_io.probe(reference, "reference", loaded.family.max_reference_seconds)
+    length = audio_io.decode(source, info.sample_rate, 1).shape[1]
+    # engine.convert(source, reference, params, seed, progress) -> (samples, rate)
+    samples, rate = loaded.engine.convert(source, reference, params, seed, progress)
+    return audio_result(
+        fit(samples, rate, info.sample_rate, length), info.sample_rate, response_format, seed=seed)
+
+
+def make_music(loaded: Loaded, request: Music, source: Path | None, response_format: str,
+               progress: Callable[[int, int], None]) -> dict:
+    family = loaded.family
+    info = None
+    if source is not None:
+        info = audio_io.probe(source, "file", family.max_input_seconds)
+        if family.min_input_seconds and info.seconds < family.min_input_seconds:
+            raise InputError(f"`file` must be at least {family.min_input_seconds} seconds long")
+        # The engines read fewer formats than we accept.
+        wav = source.with_suffix(".wav")
+        wav.write_bytes(audio_io.encode(audio_io.decode(source, 48000, 2), 48000, "wav"))
+    # engine.music(request, source_wav | None, progress) -> (samples, rate, extra)
+    samples, rate, extra = loaded.engine.music(request, wav if info else None, progress)
+    if family.music[request.task].aligned:
+        length = audio_io.decode(source, info.sample_rate, 1).shape[1]
+        samples, rate = fit(samples, rate, info.sample_rate, length), info.sample_rate
+    return audio_result(samples, rate, response_format, seed=request.seed, task=request.task, **extra)
+
+
+def edit(loaded: Loaded, request: Edit, source: Path, response_format: str,
+         progress: Callable[[int, int], None]) -> dict:
+    """The edited recording; as long as the input unless `duration` says otherwise."""
+    info = audio_io.probe(source, "file", loaded.family.max_input_seconds)
+    mono = audio_io.decode(source, info.sample_rate, 1)
+    seconds = request.duration or mono.shape[1] / info.sample_rate
+    wav = source.with_suffix(".wav")
+    wav.write_bytes(audio_io.encode(mono, info.sample_rate, "wav"))
+    # engine.edit(source_wav, request, seconds, progress) -> (samples, rate)
+    samples, rate = loaded.engine.edit(wav, request, seconds, progress)
+    length = mono.shape[1] if request.duration is None else round(seconds * info.sample_rate)
+    return audio_result(
+        fit(samples, rate, info.sample_rate, length), info.sample_rate, response_format,
+        seed=request.seed, instruction=request.instruction)
 
 
 def create_app(loaded: Loaded, executor: concurrent.futures.Executor,
@@ -332,19 +557,30 @@ def create_app(loaded: Loaded, executor: concurrent.futures.Executor,
         return await _run(
             request, lambda check: Response(speak(loaded, parsed, check), media_type=media_type))
 
-    async def _form(request: Request, allowed: set[str]) -> tuple[UploadFile, dict[str, list[str]]]:
+    async def _form(
+        request: Request, allowed: set[str], files: dict[str, bool] | None = None,
+    ) -> tuple[dict[str, bytes], dict[str, list[str]], str]:
+        """(uploads, other fields, file name of the first upload) of a multipart
+        request. `files` maps each upload field to whether it is required."""
+        files = {"file": True} if files is None else files
         form = await request.form()
-        upload = form.get("file")
-        if not isinstance(upload, UploadFile):
-            raise InputError("`file` (the audio) is required, as multipart/form-data")
+        uploads: dict[str, bytes] = {}
         fields: dict[str, list[str]] = {}
+        filename = ""
         for key, value in form.multi_items():
-            if key == "file":
-                continue
-            if key not in allowed:
+            if key in files:
+                if not isinstance(value, UploadFile) or key in uploads:
+                    raise InputError(f"`{key}` must be one file")
+                uploads[key] = await value.read()
+                filename = filename or value.filename or ""
+            elif key not in allowed:
                 raise InputError(f"unknown field: {key}")
-            fields.setdefault(key, []).append(str(value))
-        return upload, fields
+            else:
+                fields.setdefault(key, []).append(str(value))
+        for key, required in files.items():
+            if required and key not in uploads:
+                raise InputError(f"`{key}` (an audio file) is required, as multipart/form-data")
+        return uploads, fields, filename
 
     @app.post("/v1/audio/transcriptions")
     async def transcriptions(request: Request):
@@ -354,7 +590,7 @@ def create_app(loaded: Loaded, executor: concurrent.futures.Executor,
         if loaded.family:
             allowed |= {"prompt", "timestamp_granularities[]", "timestamp_granularities"}
         try:
-            upload, fields = await _form(request, allowed)
+            uploads, fields, filename = await _form(request, allowed)
             language = fields.get("language", [None])[0] or None
             response_format = fields.get("response_format", ["json"])[0]
             granularities = set(
@@ -371,8 +607,8 @@ def create_app(loaded: Loaded, executor: concurrent.futures.Executor,
                 raise InputError("language must be an ISO 639 code such as de or en")
         except InputError as exc:
             return _fail(400, str(exc))
-        data = await upload.read()
-        suffix = Path(upload.filename or "audio.mp3").suffix or ".mp3"
+        data = uploads["file"]
+        suffix = Path(filename or "audio.mp3").suffix or ".mp3"
         prompt = fields.get("prompt", [None])[0]
 
         def work(check):
@@ -398,24 +634,18 @@ def create_app(loaded: Loaded, executor: concurrent.futures.Executor,
 
         return await _run(request, work)
 
-    @app.post("/v1/audio/separations")
-    async def separations(request: Request, sse: bool = False):
-        if wrong := _wrong_task("separation"):
-            return wrong
-        try:
-            upload, fields = await _form(request, {"model", "response_format"})
-            response_format = fields.get("response_format", ["wav"])[0]
-            if response_format not in ("wav", "flac"):
-                raise InputError("response_format must be wav or flac")
-        except InputError as exc:
-            return _fail(400, str(exc))
-        data = await upload.read()
+    async def _deliver(request: Request, sse: bool, uploads: dict[str, bytes],
+                       work: Callable[[dict[str, Path], Callable[[int, int], None]], dict]):
+        """Run a long job: `work(files, progress) -> response`, plain or as an
+        event stream. `progress(step, total)` raises once the client is gone."""
 
         def run(progress: Callable[[int, int], None]) -> dict:
             with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "upload"
-                path.write_bytes(data)
-                return separate(loaded, path, response_format, progress)
+                files = {}
+                for name, data in uploads.items():
+                    files[name] = Path(tmp) / name
+                    files[name].write_bytes(data)
+                return work(files, progress)
 
         if not sse:
             return await _run(request, lambda check: JSONResponse(run(lambda *_: check())))
@@ -435,7 +665,7 @@ def create_app(loaded: Loaded, executor: concurrent.futures.Executor,
                     raise Aborted()
                 push({"type": "progress", "step": step, "total": total,
                       "percent": int(step / total * 100),
-                      "eta_seconds": round((time.time() - started) / step * (total - step), 1)})
+                      "eta_seconds": round((time.time() - started) / max(step, 1) * (total - step), 1)})
 
             try:
                 if abort.is_set():
@@ -454,7 +684,7 @@ def create_app(loaded: Loaded, executor: concurrent.futures.Executor,
                 try:
                     done = {"type": "done", **await task}
                 except Aborted:
-                    done = {"type": "error", "message": "separation aborted"}
+                    done = {"type": "error", "message": "aborted"}
                 except Exception as exc:
                     status, message = _status(exc)
                     log_rejection(LABEL, status, message)
@@ -466,5 +696,95 @@ def create_app(loaded: Loaded, executor: concurrent.futures.Executor,
                 watcher.cancel()
 
         return StreamingResponse(events(), media_type="text/event-stream")
+
+    def _output_format(fields: dict[str, list[str]]) -> str:
+        response_format = fields.get("response_format", ["wav"])[0]
+        if response_format not in ("wav", "flac"):
+            raise InputError("response_format must be wav or flac")
+        return response_format
+
+    @app.post("/v1/audio/separations")
+    async def separations(request: Request, sse: bool = False):
+        if wrong := _wrong_task("separation"):
+            return wrong
+        try:
+            uploads, fields, _ = await _form(request, {"model", "response_format"})
+            response_format = _output_format(fields)
+        except InputError as exc:
+            return _fail(400, str(exc))
+        return await _deliver(
+            request, sse, uploads,
+            lambda files, progress: separate(loaded, files["file"], response_format, progress))
+
+    @app.post("/v1/audio/conversions")
+    async def conversions(request: Request, sse: bool = False):
+        if wrong := _wrong_task("conversion"):
+            return wrong
+        family = loaded.family
+        try:
+            uploads, fields, _ = await _form(
+                request, {"model", "response_format", "seed", *family.params},
+                {"file": True, "reference": True})
+            response_format = _output_format(fields)
+            params, seed = form_params(family, fields)
+        except InputError as exc:
+            return _fail(400, str(exc))
+        return await _deliver(
+            request, sse, uploads,
+            lambda files, progress: convert(
+                loaded, files["file"], files["reference"], params, seed, response_format, progress))
+
+    @app.post("/v1/audio/music")
+    async def music(request: Request, sse: bool = False):
+        if wrong := _wrong_task("music"):
+            return wrong
+        family = loaded.family
+        allowed = {*_MUSIC_BASE, "lyrics", "language", "duration", "score", "tracks", *family.params}
+        for task in family.music.values():
+            allowed |= set(task.params)
+        try:
+            uploads, fields, _ = await _form(request, allowed, {"file": False})
+            response_format = _output_format(fields)
+            parsed = parse_music(fields, "file" in uploads, loaded.family_name)
+        except InputError as exc:
+            return _fail(400, str(exc))
+        return await _deliver(
+            request, sse, uploads,
+            lambda files, progress: make_music(
+                loaded, parsed, files.get("file"), response_format, progress))
+
+    @app.post("/v1/audio/scores")
+    async def scores(request: Request, sse: bool = False):
+        if not (loaded.family and loaded.family.scores):
+            return _fail(400, f"Model {loaded.model!r} does not transcribe melodies")
+        try:
+            uploads, _, _ = await _form(request, {"model"})
+        except InputError as exc:
+            return _fail(400, str(exc))
+
+        def work(files: dict[str, Path], progress: Callable[[int, int], None]) -> dict:
+            audio_io.probe(files["file"], "file", loaded.family.max_input_seconds)
+            wav = files["file"].with_suffix(".wav")
+            wav.write_bytes(audio_io.encode(audio_io.decode(files["file"], 48000, 2), 48000, "wav"))
+            # engine.score(source_wav, progress) -> ABC notation
+            return {"created": int(time.time()), "score": loaded.engine.score(wav, progress)}
+
+        return await _deliver(request, sse, uploads, work)
+
+    @app.post("/v1/audio/edits")
+    async def edits(request: Request, sse: bool = False):
+        if wrong := _wrong_task("edit"):
+            return wrong
+        try:
+            uploads, fields, _ = await _form(request, {
+                "model", "response_format", "seed", "old_text", "new_text", "instruction", "duration",
+                *loaded.family.params})
+            response_format = _output_format(fields)
+            parsed = parse_edit(fields, loaded.family_name)
+        except InputError as exc:
+            return _fail(400, str(exc))
+        return await _deliver(
+            request, sse, uploads,
+            lambda files, progress: edit(loaded, parsed, files["file"], response_format, progress))
 
     return app

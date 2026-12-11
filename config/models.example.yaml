@@ -450,6 +450,51 @@ models:
     memory_gb: 5
     lazy: true
 
+  # ── Audio — voice conversion, music, editing ─────────────────────────────
+  # Each runs in its own env (auto-provisioned on first start: mlx install seedvc|acestep|yue2|auk).
+  # memory_gb values are estimates until measured with `mlx memory`.
+  # Seed-VC: singing voice conversion, GPL-3.0. POST /v1/audio/conversions
+  - name: seed-vc
+    source: Plachta/Seed-VC
+    backend: seed-vc
+    audio: {family: seed-vc}
+    memory_gb: 8
+    lazy: true
+
+  # ACE-Step 1.5 XL (MIT): songs and covers. Weights ~30 GB each in
+  # ~/.local/share/mlx/acestep/checkpoints, fetched on first start (pre-start once, the port
+  # timeout is 120 s). The base model also does `complete` (instruments around a recording).
+  - name: ace-step
+    source: ACE-Step/acestep-v15-xl-sft
+    backend: ace-step
+    audio: {family: ace-step}
+    memory_gb: 40
+    lazy: true
+  - name: ace-step-base
+    source: ACE-Step/acestep-v15-xl-base
+    backend: ace-step
+    audio: {family: ace-step-base}
+    memory_gb: 40
+    lazy: true
+
+  # YuE2 (CC BY-NC 4.0, non-commercial): songs, covers that keep a melody, melody to ABC.
+  # POST /v1/audio/music and /v1/audio/scores. The model runs per request in a child process.
+  - name: yue2
+    source: m-a-p/YuE2-3B
+    backend: yue2
+    audio: {family: yue2}
+    memory_gb: 16
+    lazy: true
+
+  # AuK (MIT): edit a voice recording by instruction. POST /v1/audio/edits. 8-bit weights
+  # (`--bits 8`, default) are 9 GB; `--bits 32` is 24 GB.
+  - name: auk
+    source: tencent/AuK
+    backend: auk
+    audio: {family: auk}
+    memory_gb: 12
+    lazy: true
+
   # ── Audio — STT (Speech-to-Text) ─────────────────────────────────────────
   # Whisper large-v3: ~3.1 GB, 99-language support. Install: mlx install audio
   # Whisper large-v3-turbo: same encoder, pruned decoder (4 vs 32 layers) —

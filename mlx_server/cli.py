@@ -23,6 +23,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from .backend_base import PinnedBackend
 from .backends import installable_backends
 from .config import (
     OverlayError,
@@ -411,10 +412,11 @@ def install_backend(
 
     for name in targets:
         console.print(f"Installing backend env [cyan]{name}[/cyan]: {' '.join(envs[name])}")
-        job = next((b for b in installable_backends() if b.env == name and b.kind == "job"), None)
+        pinned = next(
+            (b for b in installable_backends() if b.env == name and isinstance(b, PinnedBackend)), None)
         with env_lock(name):
-            if job is not None:
-                job.provision()  # also writes the pin stamp
+            if pinned is not None:
+                pinned.provision()  # also writes the pin stamp
             else:
                 provision_env(name, envs[name])
         console.print(f"[green]✓[/green] {name} ready.")

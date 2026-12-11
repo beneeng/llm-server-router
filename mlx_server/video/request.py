@@ -34,6 +34,7 @@ _API_NAME = {
     "control_video": "control_video (control_reference)",
     "mask": "mask (mask_reference)",
     "reference_images": "reference_images (input_references)",
+    "audio": "audio (input_audio)",
 }
 
 
@@ -266,7 +267,8 @@ def build_job_fields(
     videos: Mapping[str, "VideoInfo"] | None = None,
 ) -> dict[str, Any]:
     """`fields`: the scalar request fields; `inputs`: which media were supplied;
-    `videos`: what is known about every supplied input that is a video."""
+    `videos`: what is known about every supplied input that is a video, plus
+    the `AudioInfo` of an audio input under "audio"."""
     videos = videos or {}
     if unknown := set(fields) - SCALAR_FIELDS:
         raise InvalidRequest(

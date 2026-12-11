@@ -10,7 +10,7 @@ from .config import ControlType
 if TYPE_CHECKING:
     from ..config import ModelConfig
 
-Mode = Literal["t2v", "i2v", "flf2v", "v2v", "ref2v", "control", "retake", "extend"]
+Mode = Literal["t2v", "i2v", "flf2v", "v2v", "ref2v", "control", "retake", "extend", "a2v"]
 # The four states of the OpenAI Videos API.
 Status = Literal["queued", "in_progress", "completed", "failed"]
 # What an in_progress job is doing right now (our extension).
@@ -28,6 +28,7 @@ class JobInputs(BaseModel):
     control_video: str | None = None
     mask: str | None = None
     reference_images: list[str] = []
+    audio: str | None = None
 
 
 class JobLora(BaseModel):

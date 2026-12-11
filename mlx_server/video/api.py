@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException
 from ..config import ModelConfig, ServerConfig
 from .config import ControlType
 from .downloads import Hub, PreflightError, preflight
-from .media import MediaError, VideoInfo, probe
+from .media import AudioInfo, MediaError, VideoInfo, probe, probe_audio
 from .request import InvalidRequest, build_job_fields
 from .scheduler import Scheduler
 from .schema import JobInputs, JobRequest
@@ -37,9 +37,14 @@ _UPLOADS = {
     "input_references": ("reference_images", ("image",)),
     "control_reference": ("control_video", ("video",)),
     "mask_reference": ("mask", ("image", "video")),
+    "input_audio": ("audio", ("audio",)),
 }
 _IMAGE_FORMATS = {"png_pipe": ".png", "jpeg_pipe": ".jpg", "webp_pipe": ".webp"}
 _VIDEO_FORMATS = {"mov,mp4,m4a,3gp,3g2,mj2": ".mp4", "matroska,webm": ".webm"}
+_AUDIO_FORMATS = {
+    "wav": ".wav", "mp3": ".mp3", "flac": ".flac", "ogg": ".ogg", "aac": ".aac",
+    "mov,mp4,m4a,3gp,3g2,mj2": ".mp4", "matroska,webm": ".webm",
+}
 _MAX_PIXELS = 8192 * 8192
 _MAX_INPUT_SECONDS = 600
 _MAX_FILES = 16
@@ -53,6 +58,7 @@ _CAPABILITY_NAME = {
     "reference_images": "input_references:image",
     "control_video": "control_reference:video",
     "mask": "mask_reference",
+    "audio": "input_audio:audio",
 }
 
 
@@ -165,8 +171,28 @@ def _check_origin(request: Request) -> None:
         raise ApiError(403, f"Cross-origin requests are not allowed (origin {origin})", "forbidden")
 
 
-def _classify(field: str, path: Path) -> tuple[str, str, VideoInfo]:
+def _classify_audio(field: str, path: Path) -> tuple[str, str, AudioInfo]:
+    try:
+        info = probe_audio(path)
+    except MediaError as exc:
+        # The temp file name means nothing to the caller.
+        raise ApiError(400, str(exc).replace(path.name, field)) from None
+    suffix = _AUDIO_FORMATS.get(info.format_name)
+    if suffix is None:
+        raise ApiError(
+            400, f"{field}: expected wav, mp3, flac, ogg or aac audio, "
+            "or an mp4, m4a, mov, webm or mkv file with an audio track"
+        )
+    if info.duration > _MAX_INPUT_SECONDS:
+        raise ApiError(400, f"{field}: media is too large (longer than {_MAX_INPUT_SECONDS}s)")
+    return "audio", suffix, info
+
+
+def _classify(field: str, path: Path) -> tuple[str, str, VideoInfo | AudioInfo]:
     """(media kind, file suffix, media facts) from the content of an upload."""
+    # By field, not by content: an mp4 is a video or a source of sound.
+    if "audio" in _UPLOADS[field][1]:
+        return _classify_audio(field, path)
     try:
         info: VideoInfo = probe(path)
     except MediaError:
@@ -191,7 +217,7 @@ def _classify(field: str, path: Path) -> tuple[str, str, VideoInfo]:
 
 def _store_upload(
     field: str, upload: UploadFile, directory: Path, index: int
-) -> tuple[str, Path, str, VideoInfo]:
+) -> tuple[str, Path, str, VideoInfo | AudioInfo]:
     """Copy an upload to disk. Returns (job input name, path, media kind,
     media facts)."""
     path = directory / f"{field}_{index}"
@@ -208,8 +234,9 @@ def _store_upload(
 
 async def _read_body(
     request: Request, directory: Path
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, VideoInfo]]:
-    """(scalar fields, input name → path or list of paths, facts per video input)."""
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """(scalar fields, input name → path or list of paths, facts per video or
+    audio input)."""
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type == "application/json":
         try:
@@ -230,7 +257,7 @@ async def _read_body(
         raise ApiError(400, f"Invalid multipart body: {exc.detail}") from None
     fields: dict[str, Any] = {}
     inputs: dict[str, Any] = {}
-    videos: dict[str, VideoInfo] = {}
+    videos: dict[str, Any] = {}
     try:
         for index, (name, value) in enumerate(form.multi_items()):
             if not isinstance(value, UploadFile):
@@ -247,7 +274,7 @@ async def _read_body(
             key, path, kind, info = await run_in_threadpool(
                 _store_upload, name, value, directory, index
             )
-            if kind == "video":
+            if kind != "image":
                 videos[key] = info
             if name == "input_references":
                 inputs.setdefault(key, []).append(path)

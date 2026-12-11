@@ -23,7 +23,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from .backends import BACKENDS
+from .backends import installable_backends
 from .config import (
     OverlayError,
     clear_overlays,
@@ -367,7 +367,7 @@ def _installable_envs() -> dict[str, list[str]]:
     `main` (the tool venv, installed by `uv tool install`) is excluded.
     """
     envs: dict[str, list[str]] = {}
-    for b in BACKENDS.values():
+    for b in installable_backends():
         if b.env == "main":
             continue
         pkgs = envs.setdefault(b.env, [])
@@ -411,7 +411,7 @@ def install_backend(
 
     for name in targets:
         console.print(f"Installing backend env [cyan]{name}[/cyan]: {' '.join(envs[name])}")
-        job = next((b for b in BACKENDS.values() if b.env == name and b.kind == "job"), None)
+        job = next((b for b in installable_backends() if b.env == name and b.kind == "job"), None)
         with env_lock(name):
             if job is not None:
                 job.provision()  # also writes the pin stamp

@@ -129,7 +129,9 @@ class Scheduler:
         backend = BACKENDS.get(job.request.snapshot.get("backend", ""))
         if backend is not None and backend.kind == "job":
             # Only video engine envs: no model server runs from those.
-            markers.append(f"{manager.VENV_DIR / backend.env}{os.sep}")
+            markers += [
+                f"{manager.VENV_DIR / b.env}{os.sep}" for b in (backend, *backend.companions)
+            ]
         _kill_group_of_job(directory / "runner.pid", tuple(markers))
 
     def _settle(self, job_id: str) -> None:

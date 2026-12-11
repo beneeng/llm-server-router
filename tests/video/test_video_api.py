@@ -35,6 +35,18 @@ def media(tmp_path_factory) -> dict[str, bytes]:
     for name in ("a.mp4", "a.mov", "a.webm"):
         _ffmpeg(*source, "-pix_fmt", "yuv420p", str(d / name))
     files = {p.suffix[1:]: p.read_bytes() for p in d.iterdir()}
+    sound = d / "sound"  # apart, so the suffix keys above stay unambiguous
+    sound.mkdir()
+    tone = ["-f", "lavfi", "-i", "sine=sample_rate=44100:duration=2"]
+    for name in ("a.wav", "a.mp3", "a.flac", "a.ogg", "a.aac", "a.m4a"):
+        _ffmpeg(*tone, "-ac", "2", *(["-c:a", "libopus"] if name == "a.ogg" else []), str(sound / name))
+    files |= {p.suffix[1:]: p.read_bytes() for p in sound.iterdir()}
+    # A song with cover art has a video stream too.
+    _ffmpeg(*tone, "-i", str(d / "a.png"), "-map", "0:a", "-map", "1:v", "-c:v", "copy",
+            "-disposition:v", "attached_pic", str(sound / "cover.mp3"))
+    _ffmpeg(*source, *tone, "-pix_fmt", "yuv420p", "-shortest", str(sound / "both.mp4"))
+    files["cover.mp3"] = (sound / "cover.mp3").read_bytes()
+    files["video+audio"] = (sound / "both.mp4").read_bytes()
     files["txt"] = b"not media at all"
     files["m3u8"] = b"#EXTM3U\n#EXTINF:1,\n/etc/hosts\n#EXT-X-ENDLIST\n"
     return files
@@ -416,6 +428,54 @@ def test_delete_cancels_a_running_job_first(client, store, scheduler):
     assert not engine_dir.exists()
 
 
+# ── audio uploads ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("kind, suffix", [
+    ("wav", ".wav"), ("mp3", ".mp3"), ("flac", ".flac"), ("ogg", ".ogg"), ("aac", ".aac"),
+    ("m4a", ".mp4"), ("cover.mp3", ".mp3"), ("video+audio", ".mp4"),
+])
+def test_audio_uploads(client, store, media, kind, suffix):
+    resp = _submit(client, {"mode": "a2v"}, files=[("input_audio", ("song", media[kind]))])
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["mode"] == "a2v"
+    stored = store.get(resp.json()["id"]).request.inputs.audio
+    assert stored == f"inputs/audio{suffix}"
+    assert (store.job_dir(resp.json()["id"]) / stored).stat().st_size > 0
+
+
+def test_audio_with_a_first_frame(client, store, media):
+    files = [("input_audio", ("a", media["wav"])), ("input_reference", ("s", media["png"]))]
+
+    resp = _submit(client, {"mode": "a2v"}, files=files)
+
+    assert resp.status_code == 200, resp.text
+    inputs = store.get(resp.json()["id"]).request.inputs
+    assert (inputs.audio, inputs.first_frame) == ("inputs/audio.wav", "inputs/first_frame.png")
+
+
+@pytest.mark.parametrize("fields, files, hint", [
+    ({"mode": "a2v"}, [("input_audio", "mp4")], "no audio stream"),
+    ({"mode": "a2v"}, [("input_audio", "png")], "no audio stream"),
+    ({"mode": "a2v"}, [("input_audio", "txt")], "input_audio"),
+    ({"mode": "a2v"}, [("input_audio", "m3u8")], "input_audio"),
+    ({"mode": "a2v"}, [("input_reference", "png")], "needs audio"),
+    ({"mode": "a2v"}, [("input_audio", "wav"), ("input_audio", "wav")], "given twice"),
+    ({"mode": "a2v"}, [("input_audio", "wav"), ("input_reference", "mp4")], "source_video"),
+    ({}, [("input_audio", "wav")], "does not use audio"),
+    ({}, [("input_audio", "wav"), ("input_reference", "png")], "does not use audio"),
+    ({}, [("input_reference", "wav")], "input_reference"),
+])
+def test_refused_audio_uploads(client, store, media, fields, files, hint):
+    upload = [(f, ("f", media[k])) for f, k in files]
+
+    resp = _submit(client, fields, files=upload)
+
+    assert resp.status_code == 400, resp.text
+    assert hint in _message(resp)
+    assert _nothing_left(store)
+
+
 # ── capabilities ───────────────────────────────────────────────────────────
 
 def test_capabilities(client):
@@ -427,6 +487,8 @@ def test_capabilities(client):
     assert one == listing["data"][0]
     assert one["modes"]["flf2v"]["required"] == ["input_reference:image", "last_frame:image"]
     assert one["modes"]["control"]["required"] == ["control_reference:video"]
+    assert one["modes"]["a2v"]["required"] == ["input_audio:audio"]
+    assert one["modes"]["a2v"]["optional"] == ["input_reference:image"]
     assert "strength" in one["modes"]["v2v"]["fields"]
     assert one["control_types"] == ["depth"]  # layout has no LoRA configured
     assert one["frames"] == {"offset": 1, "step": 8, "max": 241}

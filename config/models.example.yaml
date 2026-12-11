@@ -784,7 +784,9 @@ models:
     video:
       family: bernini-1.3b
 
-  # ── LTX-2.5 22B (video with audio; start/end image, retake, extend, control)
+  # ── LTX-2.5 22B (video with audio; start/end image, retake, extend, control,
+  # audio-to-video with lip sync: mode=a2v, no extra weights except 0.5 GB for
+  # extra_params separate_voice)
   # LTX-2.x Community License: free below USD 10M annual revenue.
   # The weights and most Lightricks LoRAs are gated: accept the licence on
   # Hugging Face once and run `hf auth login`. ~45 GB download; extra_params

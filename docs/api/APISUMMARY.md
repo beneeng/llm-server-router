@@ -321,7 +321,7 @@ Not every model supports every mode; unsupported fields are rejected with 400.
 
 | Model family | Modes | Notes |
 |---|---|---|
-| LTX-2.5 | t2v, i2v, flf2v, control (layout/depth/pose/canny), v2v (needs an IC-LoRA), retake, extend | Audio included. `retake`: `extra_params` `start_seconds`/`end_seconds`; `extend`: `extend_seconds`. Source of retake/extend: sides multiple of 32 (fast extend 64), source plus extension ≤ 481 frames. Negative prompt and guidance need `quality=high` |
+| LTX-2.5 | t2v, i2v, flf2v, control (layout/depth/pose/canny), v2v (needs an IC-LoRA), retake, extend, a2v | Audio included. `retake`: `extra_params` `start_seconds`/`end_seconds`; `extend`: `extend_seconds`. Source of retake/extend: sides multiple of 32 (fast extend 64), source plus extension ≤ 481 frames. Negative prompt and guidance need `quality=high` |
 | Wan 2.2 A14B i2v | i2v, flf2v | end frame experimental |
 | Wan 2.2 A14B t2v | t2v, v2v (`strength`, still-image mask) | |
 | Wan VACE 1.3B | t2v, ref2v, v2v (mask: image or video), control (depth/pose/canny) | |
@@ -351,6 +351,7 @@ matter to the API.
 `tools/blender/render_passes.py`), restyles the first frame through `/v1/images/edits` (`edit_mode: true`) and submits
 a `control` job:
 
+| `mode=a2v` + `input_audio` (+ `input_reference` image) | explicit (audio-to-video, LTX-2.5) |
 ```bash
 ~/.local/share/uv/tools/mlx-server/bin/python scripts/previz_to_video.py --blend scene.blend \
   --model ltx-2.5 --style-prompt "how it should look" --prompt "what happens" --out renders/shot
@@ -363,6 +364,30 @@ and while it runs, requests for models that do not fit next to it get 503.
 ## Dashboard (read-only, `GET` only)
 
 `http://localhost:6300/_dashboard/` is a technical dashboard: settings, models, live memory, request counts and, for the
+### Audio-to-video (`a2v`): lip sync to speech or a song
+
+```bash
+curl -X POST http://localhost:6300/v1/videos \
+  -F model=ltx-2.5 -F mode=a2v -F prompt="a woman sings into a microphone, medium close-up, static camera" \
+  -F input_audio=@song.mp3 -F input_reference=@singer.png -F seconds=6 \
+  -F 'extra_params={"audio_start_seconds": 42, "separate_voice": true}'
+```
+
+- `input_audio` (required): wav, mp3, flac, ogg, aac, or a video/m4a file (its first audio track). At most 600 s.
+- `input_reference` (optional image): the first frame. It is the only way to fix who is on screen; there is no
+  character-sheet input and no LoRA in this mode.
+- `seconds`: clip and slice length, snapped to 8k+1 frames, at most 481 frames (20 s at 24 fps). Without it: 4 s.
+- `extra_params`: `audio_start_seconds` (default 0), `separate_voice` (default false), `quality`, `low_ram`,
+  `stage2_steps`. `negative_prompt` and `guidance_scale` need `quality=high`.
+- `separate_voice`: for music. The isolated vocals drive the picture, the mp4 still carries the original mix.
+  Instrumental passages then give little to move to.
+- The mp4's audio is the source slice (48 kHz stereo AAC), not generated.
+- 400 if the slice ends more than 0.05 s after the audio does.
+- A whole song is a series of such jobs: cut at `audio_start_seconds`, join the clips and lay the original song over
+  them (client side).
+
+Measured on an M5 Max, 768x448, 4 s: fast ~50 s, fast with `separate_voice` ~80 s, high ~6.5 min.
+
 last N requests, prefill and decode tokens/s. **Never prompts or responses**: the numbers come from the mlx-vlm backends'
 own content-free `/v1/metrics` (polled every 5 s, also right before an eviction) and are kept in
 `~/.local/share/mlx/metrics.db`, so they survive restarts. Only mlx-vlm and mtplx models report per-request speeds (mlx-lm, omlx, audio and image do not); every model

@@ -180,6 +180,19 @@ def test_provisioning_failure_fails_the_job(store, new_job, launch, venvs):
     assert "pip exploded" in state.error.message
 
 
+@pytest.mark.parametrize("needed", [False, True])
+def test_companion_envs_are_installed_when_the_job_needs_them(
+    store, new_job, launch, venvs, needed
+):
+    if needed:
+        (venvs / "companion").touch()
+
+    state = _run(store, launch, new_job())
+
+    assert state.status == "completed", state.error
+    assert (venvs / "fake-helper" / "bin" / "python3").exists() == needed
+
+
 # ── downloads ──────────────────────────────────────────────────────────────
 
 def test_missing_weights_are_downloaded_before_memory_is_requested(store, new_job, launch, venvs):

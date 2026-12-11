@@ -19,17 +19,27 @@ manager.VENV_DIR = venvs
 backend = FakeVideoBackend()
 
 
-def _install(log_fh=None) -> None:
+def _install_into(env: str) -> None:
     """No pip: an env is just an interpreter path."""
     if (venvs / "break-install").exists():
         raise RuntimeError("pip exploded")
-    python = venvs / backend.env / "bin" / "python3"
+    python = venvs / env / "bin" / "python3"
     python.parent.mkdir(parents=True, exist_ok=True)
     python.touch()
 
 
+def _install(log_fh=None) -> None:
+    _install_into(backend.env)
+
+
 backend.install = _install
 BACKENDS[backend.name] = backend
+
+if (venvs / "companion").exists():
+    helper = FakeVideoBackend()
+    helper.env = "fake-helper"
+    helper.install = lambda log_fh=None: _install_into(helper.env)
+    backend.companions_for = lambda request: (helper,)
 
 runner.POLL_SECONDS = 0.05
 runner.KILL_GRACE_SECONDS = 0.5

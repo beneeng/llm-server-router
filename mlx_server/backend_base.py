@@ -116,6 +116,9 @@ class JobBackend(Backend):
     modalities = frozenset({"video"})
     # Model families this engine serves; a model names one in `video.family`.
     families: frozenset[str] = frozenset()
+    # Further envs some jobs of this engine need, for a helper whose pins clash
+    # with the engine's. They serve no model, so they are not in BACKENDS.
+    companions: tuple["JobBackend", ...] = ()
 
     STAMP = ".mlx-pins"
 
@@ -154,6 +157,10 @@ class JobBackend(Backend):
         """Rules that span several request fields or concern the source media,
         checked at submit. `job` holds the validated fields. Raise ValueError to
         refuse."""
+
+    def companions_for(self, request: "JobRequest") -> "tuple[JobBackend, ...]":
+        """The companion envs this job needs."""
+        return ()
 
     def downloads(self, model: "ModelConfig", request: "JobRequest") -> "list[Download]":
         """Everything that must be on disk before this job can run."""

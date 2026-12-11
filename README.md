@@ -64,6 +64,7 @@ mlx install image             # pre-warm the image backend venv (mflux)
 mlx install mtplx             # pre-warm the MTPLX backend venv (mtplx); re-run after a version bump
 mlx install omlx              # pre-warm the oMLX backend venv (builds Metal kernels, needs the Metal Toolchain)
 mlx install ltx               # pre-warm a video engine env: ltx, mlxgen, bernini, h3 (h3 builds from source)
+mlx install vocals            # pre-warm the vocal separator for LTX audio-to-video (separate_voice)
 mlx install --all             # pre-warm every optional backend venv
 ```
 
@@ -108,7 +109,7 @@ Details: [`docs/api/APISUMMARY.md`](docs/api/APISUMMARY.md); model entries: `con
 
 | Model | Good for | Download | Licence |
 |---|---|---|---|
-| LTX-2.5 | start/end image, retake, extend, control from a 3D render, audio | ~45 GB (+30 GB for `quality=high`) | free below USD 10M revenue, gated |
+| LTX-2.5 | start/end image, retake, extend, control from a 3D render, audio, lip sync to your own audio | ~45 GB (+30 GB for `quality=high`) | free below USD 10M revenue, gated |
 | Wan 2.2 A14B | start/end image, video-to-video, large LoRA ecosystem | ~42 GB per variant | Apache 2.0 |
 | Wan VACE 1.3B | depth/pose/canny control, references, masked edits | ~19 GB | Apache 2.0 |
 | Bernini-R 1.3B / 14B | editing a video by instruction | ~17 GB / ~29 GB | Apache 2.0 |
@@ -120,6 +121,12 @@ curl -X POST http://localhost:6300/v1/videos \
   -F input_reference=@start.png -F last_frame=@end.png
 curl http://localhost:6300/v1/videos/video_ID                       # poll
 curl http://localhost:6300/v1/videos/video_ID/content -o out.mp4    # download
+
+# audio-to-video: lips and motion follow your speech or song (LTX-2.5)
+curl -X POST http://localhost:6300/v1/videos \
+  -F model=ltx-2.5 -F mode=a2v -F prompt="a man sings on a rooftop at dusk" \
+  -F input_audio=@song.mp3 -F input_reference=@singer.png -F seconds=6 \
+  -F 'extra_params={"audio_start_seconds": 30, "separate_voice": true}'
 ```
 
 LTX weights and most of its LoRAs are gated: accept the licences on Hugging Face and run `hf auth login` once.

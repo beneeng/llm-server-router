@@ -150,7 +150,8 @@ class Runner:
     def _provision(self, log) -> None:
         self._stage("provisioning")
         try:
-            ensure_backend_env(self.backend, log_fh=log)
+            for backend in (self.backend, *self.backend.companions_for(self.job.request)):
+                ensure_backend_env(backend, log_fh=log)
         except Exception as exc:
             raise self.abort or JobFailed("provisioning_failed", str(exc)) from exc
 

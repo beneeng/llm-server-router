@@ -130,7 +130,7 @@ Models reference a backend by name (`backend:` in models.yaml). To add a modalit
 | `seedvr2` (upscaling) | `seedvr2_wrapper.py` (core: `_upscale_app.py`, `_upscale_io.py`) | `image` → `~/.local/share/mlx/venvs/image/` |
 | `hat` (upscaling) | `hat_wrapper.py` (core: `_upscale_app.py`, `_upscale_io.py`) | `upscale` → `~/.local/share/mlx/venvs/upscale/` |
 | `mlxgen` (video) | none (job: `mlxgen-generate-wan`) | `mlxgen` → `~/.local/share/mlx/venvs/mlxgen/` |
-| `ltx` (video) | none (job: `ltx-2-mlx`) | `ltx` → `~/.local/share/mlx/venvs/ltx/` |
+| `ltx` (video) | none (job: `ltx-2-mlx`; `video/engines/ltx_vocals_main.py` for `separate_voice`) | `ltx` → `~/.local/share/mlx/venvs/ltx/`, plus `vocals` → `~/.local/share/mlx/venvs/vocals/` |
 | `bernini` (video) | job: `video/engines/bernini_main.py` | `bernini` → `~/.local/share/mlx/venvs/bernini/` |
 | `h3` (video) | none (job: `h3` binary) | `h3` → source checkout + build in `~/.local/share/mlx/venvs/h3/src/` |
 | `mlx-audio` | `mlx_audio_wrapper.py` | `audio` → `~/.local/share/mlx/venvs/audio/` |
@@ -270,7 +270,16 @@ LTX-2.5 with its bundled Gemma only if `embedded_config.json` and `text_encoder*
 fetch a Gemma 3 online - keep them in `_BASE_FILES`. `retake`/`extend` render at the source size (multiple of 32; 64
 for a fast extend). `layout` control defaults to `--single-stage` because the engine's second stage does not apply the
 IC-LoRA yet (upstream PR #253, open on 2026-11-30; bump the pin and revisit the default once released). Unverified with
-weights: everything, in particular the 2.3 Union-Control LoRA on the 2.5 pack.
+weights: everything except a2v, in particular the 2.3 Union-Control LoRA on the 2.5 pack.
+- `a2v` (explicit mode only; `input_audio`, optional first frame): `ltx-2-mlx a2v --audio --audio-start`, `--distilled`
+  unless `quality=high`, never `--two-stage`. No LoRAs (the command has no `--lora`), no `strength`. The engine refuses
+  audio shorter than the clip, so within the 0.05 s tolerance the router pads a copy with silence. The mp4 carries the
+  source slice, not generated sound (checked: correlation 0.9997, lag 0). Live-checked 2026-12-10 at 768x448, 97
+  frames: fast ~50 s, high ~395 s.
+- `separate_voice` runs Mel-Band-RoFormer first (`ltx_vocals_main.py`, +30 s) and puts the original mix back
+  afterwards. It lives in a *companion env* `vocals` (`JobBackend.companions`, not in `BACKENDS`): mlx-audio needs a
+  newer `transformers` than the LTX pin, and imports `sentencepiece` without declaring it. Weights are loaded strictly
+  because mlx-audio's `from_pretrained` ignores missing ones.
 
 **`bernini` (bernini-r-mlx + mlx-video, both commit pinned: Bernini-R 14B int4)** - no upstream CLI, so
 `engines/bernini_main.py` wraps the Python functions inside the engine env (keep it free of `mlx_server` imports). It

@@ -891,8 +891,9 @@ paths:
 
         Send media as multipart file parts (file paths and URLs are not
         accepted).  The media type is detected from the content: png, jpeg or
-        webp images; mp4, mov, webm or mkv videos.  A `Content-Length` header is
-        required.  Requests with an `Origin` header that does not match `Host`
+        webp images; mp4, mov, webm or mkv videos; for `input_audio` wav, mp3,
+        flac, ogg or aac, or the audio track of an mp4, m4a, mov, webm or mkv
+        file.  A `Content-Length` header is required.  Requests with an `Origin` header that does not match `Host`
         are refused.
       requestBody:
         required: true
@@ -1117,12 +1118,12 @@ components:
         prompt: {type: string, maxLength: 20000}
         mode:
           type: string
-          enum: [t2v, i2v, flf2v, v2v, ref2v, control, retake, extend]
+          enum: [t2v, i2v, flf2v, v2v, ref2v, control, retake, extend, a2v]
           description: >
             Optional; derived from the inputs: control_reference → control;
             a video input_reference or mask → v2v; image input_reference →
             i2v, or flf2v with last_frame; input_references → ref2v; none →
-            t2v.  `retake` and `extend` must be set explicitly.
+            t2v.  `retake`, `extend` and `a2v` must be set explicitly.
         input_reference:
           type: string
           format: binary
@@ -1186,7 +1187,13 @@ components:
             `quality` (fast|high), `topology` (two-stage|single-stage|
             upsample-only, control and v2v), `low_ram`, `stage2_steps`,
             `start_seconds` + `end_seconds` (retake), `extend_seconds` +
-            `direction` (extend).  Wan (mlxgen): `guidance_2`, `flow_shift`,
+            `direction` (extend), `audio_start_seconds` (a2v, number >= 0,
+            default 0), `separate_voice` (a2v, boolean, default false: the
+            vocals are isolated and drive the picture, while the output keeps
+            the original mix; useful for songs, fetches 456 MB of extra weights
+            on first use).  `stage2_steps` also applies to a2v.  In a2v,
+            `negative_prompt` and `guidance_scale` need `quality=high`; `lora`
+            and `strength` are not available.  Wan (mlxgen): `guidance_2`, `flow_shift`,
             `solver`, `low_ram`, `resize_mode` (crop|pad|resize),
             `conditioning_scale` (VACE).  Bernini: `reference_guidance`,
             `source_guidance` (1.3B, whose edits take the picture size from the
@@ -1199,6 +1206,19 @@ components:
       type: object
       properties:
         id: {type: string}
+        input_audio:
+          type: string
+          format: binary
+          description: >
+            Required for `a2v` (audio-to-video): the clip is generated to this
+            audio, with lips and motion following it, and gets it as its
+            soundtrack.  One file, at most 600 s; the clip uses the slice of
+            its own length (`seconds`) starting at
+            `extra_params.audio_start_seconds`.  A slice ending more than
+            0.05 s after the audio does is a 400.  Of a video file only the
+            first audio track is used; cover art is ignored.  The optional
+            `input_reference` image is the first frame.  The output audio is
+            the slice resampled to 48 kHz stereo AAC.  multipart only.
         object: {type: string, example: video}
         model: {type: string}
         status: {type: string, enum: [queued, in_progress, completed, failed]}

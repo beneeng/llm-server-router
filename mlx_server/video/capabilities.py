@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 # Media a job can be given. API field names differ (see request.py).
 INPUTS = (
     "first_frame", "last_frame", "source_video", "control_video", "mask", "reference_images",
+    "audio",
 )
 
 

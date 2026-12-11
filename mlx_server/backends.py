@@ -539,3 +539,12 @@ BACKENDS: dict[str, Backend] = {
     b.name: b
     for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), Flux3KleinBackend(), SeedVR2Backend(), HatBackend(), MlxGen(), Ltx(), Bernini(), H3())
 }
+
+
+def installable_backends() -> list[Backend]:
+    """Every backend that has an env to install, companion envs included."""
+    found = list(BACKENDS.values())
+    for backend in BACKENDS.values():
+        if isinstance(backend, JobBackend):
+            found += backend.companions
+    return found

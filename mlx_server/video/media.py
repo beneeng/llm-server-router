@@ -35,6 +35,12 @@ class VideoInfo:
         return None
 
 
+@dataclass(frozen=True)
+class AudioInfo:
+    duration: float  # of the audio stream, not of the container
+    format_name: str = ""
+
+
 # A launchd-started router has a minimal PATH without Homebrew.
 _HOMEBREW = "/opt/homebrew/bin"
 
@@ -92,6 +98,47 @@ def probe(path: Path) -> VideoInfo:
         format_name=container.get("format_name", ""),
         has_audio=any(s.get("codec_type") == "audio" for s in data["streams"]),
     )
+
+
+def probe_audio(path: Path) -> AudioInfo:
+    """Describe the first audio stream. Video streams are ignored: songs carry
+    cover art, and a video file is a valid source for its sound."""
+    result = subprocess.run(
+        [_tool("ffprobe"), "-v", "error", "-protocol_whitelist", "file",
+         "-show_entries", "stream=codec_type,duration:format=duration,format_name",
+         "-of", "json", f"file:{path}"],
+        capture_output=True, text=True, timeout=_TIMEOUT,
+    )
+    try:
+        data = json.loads(result.stdout)
+        streams = data["streams"]
+        container = data["format"]
+    except (ValueError, KeyError):
+        raise MediaError(f"{path.name} is not a readable audio file") from None
+    if result.returncode != 0:
+        raise MediaError(f"{path.name} is not a readable audio file")
+    stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if stream is None:
+        raise MediaError(f"{path.name} has no audio stream")
+    # Matroska/WebM only report the duration of the container.
+    for value in (stream.get("duration"), container.get("duration")):
+        if value not in (None, "N/A") and float(value) > 0:
+            return AudioInfo(float(value), container.get("format_name", ""))
+    raise MediaError(f"{path.name} does not say how long its audio is; convert it to wav")
+
+
+def cut_audio(source: Path, target: Path, start: float, seconds: float) -> None:
+    """Write `seconds` of audio from `start` as 48 kHz stereo wav, filled up
+    with silence if the source ends earlier."""
+    result = subprocess.run(
+        [_tool("ffmpeg"), "-loglevel", "error", "-y", "-protocol_whitelist", "file",
+         "-ss", str(start), "-i", f"file:{source}", "-vn", "-af", "apad",
+         "-t", str(seconds), "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le",
+         f"file:{target}"],
+        capture_output=True, text=True, timeout=_TIMEOUT,
+    )
+    if result.returncode != 0:
+        raise MediaError(f"cutting {source.name} failed: {result.stderr.strip()[-500:]}")
 
 
 def thumbnail(video: Path, out: Path) -> bool:

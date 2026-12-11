@@ -27,6 +27,7 @@ BASIC = Capabilities(
         "ref2v": ModeSpec(required={"reference_images"}),
         "control": ModeSpec(required={"control_video"}, optional={"first_frame"}),
         "retake": ModeSpec(required={"source_video"}, sized=False),
+        "a2v": ModeSpec(required={"audio"}, optional={"first_frame"}),
     },
     fields={"seed", "negative_prompt", "num_inference_steps", "loras"},
     control_types={"depth", "layout"},

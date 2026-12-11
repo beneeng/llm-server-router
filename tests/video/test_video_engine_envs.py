@@ -44,6 +44,9 @@ def job_dir(tmp_path) -> Path:
             [*source, "-i", "testsrc=size=768x448:rate=24:duration=6", "-pix_fmt", "yuv420p",
              str(inputs / name)], check=True,
         )
+    subprocess.run(
+        [*source, "-i", "sine=duration=6", str(inputs / "audio.wav")], check=True,
+    )
     return tmp_path
 
 
@@ -139,6 +142,13 @@ LTX_CASES = {
         "mode": "extend",
         "extra_params": {"extend_seconds": 1.0, "direction": "before", "quality": "high"},
     }),
+    "a2v": (("audio",), {"mode": "a2v", "extra_params": {"audio_start_seconds": 1.0}}),
+    "a2v-image": (("audio", "first_frame"), {"mode": "a2v", "num_inference_steps": 8}),
+    "a2v-high": (("audio", "first_frame"), {
+        "mode": "a2v", "negative_prompt": "blur", "guidance_scale": 3.0,
+        "num_inference_steps": 20,
+        "extra_params": {"quality": "high", "stage2_steps": 3},
+    }),
 }
 
 
@@ -171,6 +181,22 @@ def test_ltx_accepts_our_command_line(case, job_dir):
     # The engine got as far as reading the (hollow) pack: either its tokenizer
     # files or its weights are what it cannot load.
     assert str(pack) in last or "slow tokenizer" in last, output[-3000:]
+
+
+def test_vocals_wrapper_reaches_the_weights(job_dir):
+    """The real `vocals` env imports the separator and asks for its weights."""
+    job = ltx.request(("audio",), mode="a2v", extra_params={"separate_voice": True})
+    separator = job_dir / "separator"
+    separator.mkdir()
+    repos = {ltx.REPO: job_dir / "pack", ltx.SEPARATOR: separator}
+
+    output, last = _run(
+        BACKENDS["ltx"].command(job.model_entry(), job, job_dir, job_dir / "output.mp4", repos),
+        job_dir,
+    )
+
+    assert "usage:" not in output, output[-3000:]
+    assert "model.safetensors" in output, output[-3000:]
 
 
 # ── bernini ────────────────────────────────────────────────────────────────

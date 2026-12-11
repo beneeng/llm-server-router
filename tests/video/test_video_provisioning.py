@@ -96,3 +96,16 @@ def test_mlx_install_goes_through_the_job_backend(fake_backend, installs):
     assert result.exit_code == 0, result.output
     assert installs == [("fake-video", ("fake-engine==1.0",))]
     assert fake_backend.is_provisioned()
+
+
+def test_a_companion_env_is_installable(installs, venvs):
+    from typer.testing import CliRunner
+
+    from mlx_server.cli import app
+    from mlx_server.video.engines.ltx import VOCALS
+
+    result = CliRunner().invoke(app, ["install", "vocals"])
+
+    assert result.exit_code == 0, result.output
+    assert installs == [("vocals", VOCALS.packages)]
+    assert VOCALS.is_provisioned()  # the stamp was written

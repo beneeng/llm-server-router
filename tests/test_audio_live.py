@@ -226,3 +226,43 @@ def test_seed_vc_converts_a_voice_and_keeps_the_words(out, reference):
     assert score >= 0.8
     # Not the same signal, so the voice did change.
     assert np.corrcoef(audio[0], heard[0])[0, 1] < 0.5
+
+
+def rms(audio) -> float:
+    return float(np.sqrt(np.mean(audio ** 2)))
+
+
+@pytest.mark.parametrize("family, source", [
+    ("ace-step", "ACE-Step/acestep-v15-xl-sft"),
+    ("ace-step-base", "ACE-Step/acestep-v15-xl-base"),
+])
+def test_ace_step_generates_and_covers(family, source, out, reference):
+    lyrics = "[verse]\nDie Sonne scheint über der Stadt\nUnd wir gehen langsam nach Haus"
+    with backend(family, source, out / f"{family}.log", engine="ace-step"):
+        r = timed(f"{family} generate 20 s", lambda: httpx.post(
+            f"{URL}/v1/audio/music", timeout=3600,
+            data={"model": "m", "task": "generate", "prompt": "German pop, acoustic guitar, warm voice",
+                  "lyrics": lyrics, "language": "de", "duration": "20", "seed": "1", "steps": "30"}))
+        song = base64.b64decode(r.json()["b64_json"])
+        (out / f"{family}-song.wav").write_bytes(song)
+        audio, rate = read_wav(song)
+        print(f"[{family}] {audio.shape[1] / rate:.1f}s at {rate} Hz, {audio.shape[0]} ch, rms {rms(audio):.3f}")
+        assert rate == 48000 and audio.shape[0] == 2 and 18 < audio.shape[1] / rate < 22
+        assert 0.01 < rms(audio) < 0.8
+        r = timed(f"{family} cover", lambda: httpx.post(
+            f"{URL}/v1/audio/music", timeout=3600,
+            data={"model": "m", "task": "cover", "prompt": "Jazz trio, piano and double bass", "seed": "1",
+                  "steps": "30"}, files={"file": ("song.wav", song)}))
+        cover, _ = read_wav(base64.b64decode(r.json()["b64_json"]))
+        (out / f"{family}-cover.wav").write_bytes(base64.b64decode(r.json()["b64_json"]))
+        print(f"[{family}] cover {cover.shape[1] / rate:.1f}s, rms {rms(cover):.3f}")
+        assert abs(cover.shape[1] - audio.shape[1]) < rate and 0.01 < rms(cover) < 0.8
+        if family == "ace-step-base":
+            r = timed("complete", lambda: httpx.post(
+                f"{URL}/v1/audio/music", timeout=3600,
+                data={"model": "m", "task": "complete", "prompt": "Warm band", "tracks": "drums,bass",
+                      "seed": "1", "steps": "30"}, files={"file": ("voice.wav", reference.read_bytes())}))
+            done, done_rate = read_wav(base64.b64decode(r.json()["b64_json"]))
+            voice, voice_rate = read_wav(reference.read_bytes())
+            assert done_rate == voice_rate and done.shape[1] == voice.shape[1]
+            (out / "ace-step-base-complete.wav").write_bytes(base64.b64decode(r.json()["b64_json"]))

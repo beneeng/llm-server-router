@@ -266,3 +266,47 @@ def test_ace_step_generates_and_covers(family, source, out, reference):
             voice, voice_rate = read_wav(reference.read_bytes())
             assert done_rate == voice_rate and done.shape[1] == voice.shape[1]
             (out / "ace-step-base-complete.wav").write_bytes(base64.b64decode(r.json()["b64_json"]))
+
+
+def test_yue2_scores_covers_and_generates(out):
+    song = out / "ace-step-song.wav"
+    if not song.exists():
+        pytest.skip("run the ace-step test first for a recording")
+    with backend("yue2", "m-a-p/YuE2-3B", out / "yue2.log", engine="yue2"):
+        r = timed("yue2 score", lambda: httpx.post(
+            f"{URL}/v1/audio/scores", timeout=3600, data={"model": "y"},
+            files={"file": ("song.wav", song.read_bytes())}))
+        score = r.json()["score"]
+        (out / "yue2-score.abc").write_text(score)
+        print(f"[yue2] score of {len(score)} characters:\n{score[:300]}")
+        assert score.lstrip().startswith("X:")
+        lyrics = "[verse]\nDer Mond steht still am Himmel\nUnd leise zieht der Wind"
+        r = timed("yue2 cover from the score", lambda: httpx.post(
+            f"{URL}/v1/audio/music", timeout=3600,
+            data={"model": "y", "task": "cover", "score": score, "lyrics": lyrics, "seed": "1",
+                  "prompt": "soft pop, female vocal, piano", "steps": "16"}))
+        audio, rate = read_wav(base64.b64decode(r.json()["b64_json"]))
+        (out / "yue2-cover.wav").write_bytes(base64.b64decode(r.json()["b64_json"]))
+        print(f"[yue2] cover {audio.shape[1] / rate:.1f}s at {rate} Hz, rms {rms(audio):.3f}, "
+              f"truncated {r.json().get('truncated')}")
+        assert rate == 48000 and audio.shape[0] == 2 and 0.01 < rms(audio) < 0.8
+
+
+def test_auk_edits_a_word_in_speech(out, reference):
+    heard, rate = read_wav(reference.read_bytes())
+    with backend("auk", "tencent/AuK", out / "auk.log", engine="auk"):
+        for run in ("first", "second"):
+            r = timed(f"auk {run}, {heard.shape[1] / rate:.1f}s", lambda: httpx.post(
+                f"{URL}/v1/audio/edits", timeout=3600,
+                data={"model": "a", "old_text": "Sonne", "new_text": "Mond", "mode": "speech", "seed": "1"},
+                files={"file": ("reference.wav", reference.read_bytes())}))
+    data = base64.b64decode(r.json()["b64_json"])
+    (out / "auk-edit.wav").write_bytes(data)
+    audio, out_rate = read_wav(data)
+    assert out_rate == rate and audio.shape[1] == heard.shape[1] and 0.005 < rms(audio) < 0.8
+    text = transcribe(out, "auk-edit.wav", data)
+    wanted = words_of(REFERENCE_TEXT) - {"sonne"}
+    kept = len(wanted & words_of(text)) / len(wanted)
+    print(f"auk: {kept:.0%} of the other words kept, 'mond' present: {'mond' in words_of(text)}: {text}")
+    # Upstream says word edits do not always work; the rest of the sentence must survive.
+    assert kept >= 0.6

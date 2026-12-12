@@ -452,7 +452,7 @@ models:
 
   # ── Audio — voice conversion, music, editing ─────────────────────────────
   # Each runs in its own env (auto-provisioned on first start: mlx install seedvc|acestep|yue2|auk).
-  # memory_gb: seed-vc (peak 5.5 GB) and ace-step (56-57 GB) are measured, yue2 and auk estimated.
+  # memory_gb: seed-vc (peak 5.5 GB) and ace-step (56-57 GB) are measured, yue2 estimated (its child process is not in the wrapper's footprint), auk measured at 37 GB.
   # Seed-VC: singing voice conversion, GPL-3.0. POST /v1/audio/conversions
   - name: seed-vc
     source: Plachta/Seed-VC
@@ -486,13 +486,13 @@ models:
     memory_gb: 16
     lazy: true
 
-  # AuK (MIT): edit a voice recording by instruction. POST /v1/audio/edits. 8-bit weights
-  # (`--bits 8`, default) are 9 GB; `--bits 32` is 24 GB.
+  # AuK (MIT): edit a voice recording by instruction. POST /v1/audio/edits. First start converts
+  # the weights (several minutes). Measured peak footprint 37 GB with `--bits 8` (the default).
   - name: auk
     source: tencent/AuK
     backend: auk
     audio: {family: auk}
-    memory_gb: 12
+    memory_gb: 40
     lazy: true
 
   # ── Audio — STT (Speech-to-Text) ─────────────────────────────────────────

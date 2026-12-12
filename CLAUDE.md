@@ -318,7 +318,13 @@ serves speech (voice cloning), transcription (word timestamps) or `/v1/audio/sep
   MLX diffusion only, the library's silent PyTorch fallback is replaced by an error; `cover_noise_strength`, `use_adg` and the 5 Hz LM are not exposed),
   `yue2` (`/v1/audio/music` + `/v1/audio/scores`, CC BY-NC 4.0: documented only, never gated; runs `mlx-yue` per request as a child process, never its `cover`
   subcommand, which has bugs - a cover is transcribe + generate), `auk` (`/v1/audio/edits`, MIT; whole-clip resynthesis, upstream's own lyric-edit demo
-  fails, German not claimed; `--bits 8` default). Every pin, revision and parameter range was read from the pinned source, not measured.
+  fails, German not claimed; `--bits 8` default). Pins, revisions and parameter ranges were read from the pinned sources.
+  Live-checked 2026-12-12 (`MLX_LIVE_AUDIO=1 pytest tests/test_audio_live.py -s`, M5 Max, router left running; sound quality NOT judged, only
+  length, rate, non-silence and Whisper word recovery): Seed-VC German speech to another voice keeps 100 % of the words, 13 s warm for 9.8 s, peak
+  5.5 GB (its checkpoint carries an unused wavenet output stage and another `input_pos` size, both handled in `load_strict`). ACE-Step sft and base: 20 s
+  song 13 s / 45 s, cover 40 s / 16 s, base `complete` 8 s, peak 56-57 GB (`memory_gb: 60`). YuE2: score of a 20 s song 17 s, cover from it 78 s; the
+  child process's memory (11-14 GB per upstream) is not in the wrapper's footprint, so the router under-counts it. AuK: speech edit of a 9.8 s clip
+  62 s, peak 37 GB with 8 bit; "Sonne" to "Mond" came out as "de Mont" (partial), 96 % of the other words kept.
 - `manager.stop_process` signals a model's whole process group (models lead their own session), so a child such as `mlx-yue` dies with the wrapper.
 - Tests: `tests/test_audio_app.py` (fake models). With real weights, router untouched:
   `MLX_LIVE_AUDIO=1 pytest tests/test_audio_live.py -s`. Checked 2026-12-11 with a macOS `say` voice as reference:

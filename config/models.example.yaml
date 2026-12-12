@@ -452,7 +452,7 @@ models:
 
   # ── Audio — voice conversion, music, editing ─────────────────────────────
   # Each runs in its own env (auto-provisioned on first start: mlx install seedvc|acestep|yue2|auk).
-  # memory_gb values are estimates until measured with `mlx memory`.
+  # memory_gb: seed-vc (peak 5.5 GB) and ace-step (56-57 GB) are measured, yue2 and auk estimated.
   # Seed-VC: singing voice conversion, GPL-3.0. POST /v1/audio/conversions
   - name: seed-vc
     source: Plachta/Seed-VC
@@ -468,13 +468,13 @@ models:
     source: ACE-Step/acestep-v15-xl-sft
     backend: ace-step
     audio: {family: ace-step}
-    memory_gb: 40
+    memory_gb: 60  # measured peak footprint 56-57 GB
     lazy: true
   - name: ace-step-base
     source: ACE-Step/acestep-v15-xl-base
     backend: ace-step
     audio: {family: ace-step-base}
-    memory_gb: 40
+    memory_gb: 60  # measured peak footprint 56-57 GB
     lazy: true
 
   # YuE2 (CC BY-NC 4.0, non-commercial): songs, covers that keep a melody, melody to ABC.

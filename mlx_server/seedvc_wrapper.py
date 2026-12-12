@@ -53,12 +53,20 @@ def _stub_dac() -> None:
     sys.modules["dac.nn.quantize"].VectorQuantize = None
 
 
+_UNUSED = tuple(f"estimator.{name}." for name in (
+    "t_embedder2", "conv1", "conv2", "wavenet", "final_layer", "res_projection"))
+
+
 def load_strict(module, weights: dict, name: str) -> None:
-    weights = {k.removeprefix("module."): v for k, v in weights.items()}
+    # `input_pos` is a position table that `setup_caches` rebuilds at the size we
+    # ask for; the checkpoint's has another one.
+    weights = {k.removeprefix("module."): v for k, v in weights.items() if not k.endswith("input_pos")}
     result = module.load_state_dict(weights, strict=False)
-    # `input_pos` is a position table the model computes itself.
-    missing = [k for k in result.missing_keys if not k.endswith("input_pos")]
-    unexpected = [k for k in result.unexpected_keys if not k.endswith("input_pos")]
+    # Constants the model computes when built, and layers of a wavenet output stage
+    # that this checkpoint (an MLP output stage) carries but never uses. Upstream's
+    # loader drops them silently; anything else is a real mismatch.
+    missing = [k for k in result.missing_keys if not k.endswith((".freqs", "input_pos"))]
+    unexpected = [k for k in result.unexpected_keys if not k.startswith(_UNUSED)]
     if missing or unexpected:
         raise RuntimeError(
             f"Seed-VC weights of {name} do not fit: missing {missing[:5]}, unexpected {unexpected[:5]}")

@@ -63,9 +63,10 @@ def reference(out) -> Path:
 
 
 @contextmanager
-def backend(family: str | None, source: str, log: Path, extra_args: tuple[str, ...] = ()):
+def backend(family: str | None, source: str, log: Path, extra_args: tuple[str, ...] = (),
+            engine: str = "mlx-audio"):
     model = ModelConfig(
-        name=family or "plain", source=source, backend="mlx-audio", port=PORT,
+        name=family or "plain", source=source, backend=engine, port=PORT,
         audio={"family": family} if family else None, extra_args=list(extra_args))
     try:
         httpx.get(URL, timeout=1)
@@ -77,7 +78,7 @@ def backend(family: str | None, source: str, log: Path, extra_args: tuple[str, .
         try:
             started = time.time()
             while True:
-                if process.poll() is not None or time.time() - started > 300:
+                if process.poll() is not None or time.time() - started > 1800:
                     pytest.fail(f"{family} did not start:\n{log.read_text()[-3000:]}")
                 try:
                     httpx.get(URL, timeout=1).raise_for_status()
@@ -193,3 +194,35 @@ def test_separation_of_speech_over_music(out, reference):
     like = {name: np.corrcoef(s[0], voice[0, :s.shape[1]])[0, 1] for name, s in stems.items()}
     print(f"correlation with the clean voice: { {k: round(float(v), 3) for k, v in like.items()} }")
     assert like["vocals"] > 0.9 > like["instrumental"]
+
+
+def transcribe(out: Path, name: str, audio: bytes) -> str:
+    with backend("whisper", WHISPER, out / "whisper.log"):
+        return timed(f"transcribe {name}", lambda: httpx.post(
+            f"{URL}/v1/audio/transcriptions", timeout=600, data={"model": "w", "language": "de"},
+            files={"file": (name, audio)})).json()["text"]
+
+
+def test_seed_vc_converts_a_voice_and_keeps_the_words(out, reference):
+    source = out / "eddy.wav"
+    subprocess.run(["say", "-v", "Eddy (Deutsch (Deutschland))", "-o", str(out / "eddy.aiff"), REFERENCE_TEXT],
+                   check=True)
+    ffmpeg("-i", out / "eddy.aiff", "-ar", "44100", "-ac", "1", source)
+    heard, rate = read_wav(source.read_bytes())
+    with backend("seed-vc", "Plachta/Seed-VC", out / "seed-vc.log", engine="seed-vc"):
+        for run in ("first", "second"):
+            r = timed(f"seed-vc {run}, {heard.shape[1] / rate:.1f}s", lambda: httpx.post(
+                f"{URL}/v1/audio/conversions", timeout=1800, data={"model": "c", "seed": "1"},
+                files={"file": ("eddy.wav", source.read_bytes()),
+                       "reference": ("anna.wav", reference.read_bytes())}))
+    data = base64.b64decode(r.json()["b64_json"])
+    (out / "converted.wav").write_bytes(data)
+    audio, out_rate = read_wav(data)
+    assert out_rate == rate and audio.shape[1] == heard.shape[1]
+    text = transcribe(out, "converted.wav", data)
+    wanted = words_of(REFERENCE_TEXT)
+    score = len(wanted & words_of(text)) / len(wanted)
+    print(f"seed-vc: {score:.0%} of the words: {text}")
+    assert score >= 0.8
+    # Not the same signal, so the voice did change.
+    assert np.corrcoef(audio[0], heard[0])[0, 1] < 0.5

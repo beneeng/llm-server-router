@@ -27,7 +27,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .audio_backends import AceStep, Auk, SeedVc, Yue2
+from .audio_backends import AceStep, Auk, MlxAudioHiggs, SeedVc, Yue2
 from .backend_base import Backend, JobBackend
 from .video.engines.bernini import Bernini
 from .video.engines.h3 import H3
@@ -549,7 +549,7 @@ class HatBackend(Backend):
 
 BACKENDS: dict[str, Backend] = {
     b.name: b
-    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), Flux3KleinBackend(), SeedVR2Backend(), HatBackend(), MlxGen(), Ltx(), Bernini(), H3(), SeedVc(), AceStep(), Yue2(), Auk())
+    for b in (MlxLm(), MlxVlm(), MlxVlmDsv4(), MlxVlmEmbedding(), Mtplx(), Omlx(), MlxAudio(), Mflux(), Mflux2(), MfluxIdeogram(), Krea2Backend(), MossImageBackend(), Qwen21Backend(), Flux3KleinBackend(), SeedVR2Backend(), HatBackend(), MlxGen(), Ltx(), Bernini(), H3(), SeedVc(), MlxAudioHiggs(), AceStep(), Yue2(), Auk())
 }
 
 

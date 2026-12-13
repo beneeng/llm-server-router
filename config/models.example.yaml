@@ -435,6 +435,16 @@ models:
     memory_gb: 8
     lazy: true
 
+  # Higgs TTS 3: control tokens like <|emotion:fear|> go in `input` (see PROMPTING.md in the
+  # model repo). Boson Higgs TTS 3 Research and Non-Commercial License: own content is fine with the
+  # credit "Higgs Audio" by Boson AI; no product or service built on it. Own env (mlx-audio 0.6).
+  - name: higgs-tts-3
+    source: bosonai/higgs-tts-3-4b
+    backend: mlx-audio-higgs
+    audio: {family: higgs-tts-3}
+    memory_gb: 12
+    lazy: true
+
   - name: voxcpm2
     source: mlx-community/VoxCPM2-bf16                    # Apache-2.0
     backend: mlx-audio

@@ -290,7 +290,7 @@ def parse_speech(body: object, family_name: str | None) -> Speech:
         raise InputError(f"`input` has {len(text)} characters, the limit of this model is"
                          f" {family.max_input_chars}; split the text")
 
-    arguments: dict = {"verbose": False}
+    arguments: dict = {"verbose": False, **family.fixed_args}
     for name, param in family.params.items():
         arguments[name] = check_param(name, param, body.get(name, param.default))
 

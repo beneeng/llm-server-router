@@ -325,6 +325,13 @@ serves speech (voice cloning), transcription (word timestamps) or `/v1/audio/sep
   song 13 s / 45 s, cover 40 s / 16 s, base `complete` 8 s, peak 56-57 GB (`memory_gb: 60`). YuE2: score of a 20 s song 17 s, cover from it 78 s; the
   child process's memory (11-14 GB per upstream) is not in the wrapper's footprint, so the router under-counts it. AuK: speech edit of a 9.8 s clip
   62 s, peak 37 GB with 8 bit; "Sonne" to "Mond" came out as "de Mont" (partial), 96 % of the other words kept.
+- `higgs-tts-3` (`mlx-audio-higgs`, own env `audio-higgs`: mlx-audio 0.6.10 + torch 2.15, because its codec loader reads the checkpoint
+  with torch; 0.6.10 fixed the `higgs_audio_v3` class lookup, so no patch is needed). Control tokens (`<|emotion:fear|>`) stay in `input` and are not
+  validated (a wrong one is probably read aloud); `fixed_args` passes `max_new_tokens: 2048`. Boson license (credit "Higgs Audio", no product or service)
+  documented only. Live-checked 2026-12-13: German sentence with a cloned voice 100 % of the words by Whisper, 21 s for 4.7 s of audio, peak 12 GB
+  (`memory_gb: 12`); control tokens and sound quality not judged. The other mlx-audio models stay on 0.5.3 (`audio` env) until re-checked on 0.6.
+  A fresh venv's bundled pip 25.0.1 crashed on this set (`InvalidVersion: 'stt'`); `pip install -U pip` in the env fixed it (not handled in `provision_env`).
+- `chatterbox` `repetition_penalty` default is 1.2 (the engine's): 2.0 made German sentences run on into babble (reported by audioten, 30 of 30 clean at 1.2).
 - `manager.stop_process` signals a model's whole process group (models lead their own session), so a child such as `mlx-yue` dies with the wrapper.
 - Tests: `tests/test_audio_app.py` (fake models). With real weights, router untouched:
   `MLX_LIVE_AUDIO=1 pytest tests/test_audio_live.py -s`. Checked 2026-12-11 with a macOS `say` voice as reference:

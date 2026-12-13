@@ -76,7 +76,7 @@ Everything is synchronous. Fields a model does not use are 400s, not ignored.
 
 | Models | Endpoint |
 |---|---|
-| `qwen3-tts`, `chatterbox`, `voxcpm2` | `POST /v1/audio/speech` |
+| `qwen3-tts`, `chatterbox`, `voxcpm2`, `higgs-tts-3` | `POST /v1/audio/speech` |
 | `whisper-large`, `whisper-turbo` | `POST /v1/audio/transcriptions` |
 | `mel-roformer` | `POST /v1/audio/separations` |
 | `seed-vc` | `POST /v1/audio/conversions` |
@@ -101,6 +101,7 @@ Long texts: split them yourself (`max_input_chars`).
 | `qwen3-tts` | `ref_text`, `lang_code`, `temperature`, `top_p`, `top_k`, `repetition_penalty` |
 | `chatterbox` | `lang_code`, `exaggeration`, `cfg_weight`, `temperature`, `top_p`, `min_p`, `repetition_penalty` |
 | `voxcpm2` | `cfg_value`, `inference_timesteps` (language follows the text) |
+| `higgs-tts-3` | `ref_text`, `temperature`, `top_k` (language follows the text; max 800 characters). Control tokens such as `<\|emotion:fear\|>` or `<\|prosody:speed_slow\|>` belong in `input` and are passed on unchanged; the list is in the model repo's `PROMPTING.md`. Backend `mlx-audio-higgs`. Boson license: credit "Higgs Audio" by Boson AI, no product or service built on it |
 
 A model with preset voices and no `audio` block (Kokoro) takes `voice`, `speed`,
 `lang_code`, `instruct`.

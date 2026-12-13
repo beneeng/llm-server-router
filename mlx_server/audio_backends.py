@@ -55,6 +55,22 @@ class AudioEngine(PinnedBackend):
         return flags
 
 
+class MlxAudioHiggs(AudioEngine):
+    """Higgs TTS 3 (Boson license). Needs mlx-audio 0.6, whose other models are not
+    checked against `audio_families.py`, so it does not share the `audio` env; its
+    codec loader reads the checkpoint with torch."""
+
+    name = "mlx-audio-higgs"
+    env = "audio-higgs"
+    wrapper = "mlx_audio_wrapper.py"
+    audio_families = frozenset({"higgs-tts-3"})
+    packages = (
+        "mlx-audio==0.6.10", "mlx==0.32.5", "torch==2.15.0", "sentencepiece==0.2.3",
+        "numpy==2.5.5", "transformers==5.27.1",
+        *_SERVER_PACKAGES,
+    )
+
+
 class SeedVc(AudioEngine):
     """Singing voice conversion (Seed-VC, GPL-3.0)."""
 

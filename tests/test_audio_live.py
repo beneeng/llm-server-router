@@ -37,7 +37,9 @@ TTS = {
     "qwen3-tts": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16",
     "chatterbox": "mlx-community/chatterbox-multilingual-v3",
     "voxcpm2": "mlx-community/VoxCPM2-bf16",
+    "higgs-tts-3": "bosonai/higgs-tts-3-4b",
 }
+ENGINES = {"higgs-tts-3": "mlx-audio-higgs"}
 WHISPER = "mlx-community/whisper-large-v3-turbo-asr-fp16"
 ROFORMER = "mlx-community/mel-roformer-kim-vocal-2-mlx"
 
@@ -120,11 +122,11 @@ def test_speech_with_a_cloned_voice(family, out, reference):
         "model": family, "input": SENTENCE, "response_format": "wav", "seed": 1,
         "ref_audio": base64.b64encode(reference.read_bytes()).decode(),
     }
-    if family != "voxcpm2":
+    if family not in ("voxcpm2", "higgs-tts-3"):
         body["lang_code"] = "de"
-    if family == "qwen3-tts":
+    if family in ("qwen3-tts", "higgs-tts-3"):
         body["ref_text"] = REFERENCE_TEXT
-    with backend(family, TTS[family], out / f"{family}.log"):
+    with backend(family, TTS[family], out / f"{family}.log", engine=ENGINES.get(family, "mlx-audio")):
         for run in ("first", "second"):
             r = timed(f"{family} speech, {run}",
                       lambda: httpx.post(f"{URL}/v1/audio/speech", json=body, timeout=600))

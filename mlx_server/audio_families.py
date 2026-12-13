@@ -61,6 +61,9 @@ class Family:
     max_prompt_chars: int | None = None
     max_lyrics_chars: int | None = None
     min_input_seconds: int | None = None
+    # Arguments every request passes to the model unchanged (a limit that is
+    # not the client's to choose).
+    fixed_args: dict = field(default_factory=dict)
     # Serves POST /v1/audio/scores too: the melody of a recording as ABC notation.
     scores: bool = False
 
@@ -188,7 +191,8 @@ FAMILIES: dict[str, Family] = {
             "temperature": _number(0.8, 0.1, 1.5),
             "top_p": _number(1.0, 0.1, 1.0),
             "min_p": _number(0.05, 0.0, 0.5),
-            "repetition_penalty": _number(2.0, 1.0, 3.0),
+            # The engine's own default; 2.0 made German sentences run on into babble.
+            "repetition_penalty": _number(1.2, 1.0, 3.0),
         },
         languages=_CHATTERBOX_LANGUAGES,
         voice_cloning="required",  # the multilingual checkpoint has no default voice
@@ -206,6 +210,22 @@ FAMILIES: dict[str, Family] = {
         seeded=True,
         max_input_seconds=60,
         max_input_chars=2000,
+    ),
+    # Boson's license: own content is fine with credit "Higgs Audio" by Boson AI;
+    # no product or service built on it (documented only).
+    # Control tokens such as <|emotion:fear|> are part of `input` and go through.
+    "higgs-tts-3": Family(
+        task="speech",
+        params={
+            "temperature": _number(0.8, 0.1, 1.5),
+            "top_k": _integer(50, 1, 100),
+        },
+        fixed_args={"max_new_tokens": 2048},
+        voice_cloning="optional",
+        ref_text=True,
+        seeded=True,
+        max_input_seconds=60,
+        max_input_chars=800,
     ),
     "whisper": Family(task="transcription", max_input_seconds=3600),
     "mel-roformer": Family(task="separation", max_input_seconds=600),

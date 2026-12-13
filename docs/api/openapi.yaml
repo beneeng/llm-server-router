@@ -1931,7 +1931,7 @@ components:
       properties:
         family:
           type: string
-          enum: [qwen3-tts, chatterbox, voxcpm2, whisper, mel-roformer, seed-vc, ace-step, ace-step-base, yue2, auk]
+          enum: [qwen3-tts, chatterbox, voxcpm2, higgs-tts-3, whisper, mel-roformer, seed-vc, ace-step, ace-step-base, yue2, auk]
         task:
           type: string
           enum: [speech, transcription, separation, conversion, music, edit]

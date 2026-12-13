@@ -123,6 +123,32 @@ def test_voice_cloning_reaches_the_model():
     assert seeds == [7]
 
 
+def test_higgs_passes_control_tokens_and_its_fixed_limit():
+    engine = FakeTts()
+    text = "<|emotion:fear|> Hallo Welt <|prosody:speed_slow|>"
+    r = speak(client("speech", "higgs-tts-3", engine), input=text, top_k=10)
+
+    assert r.status_code == 200, r.text
+    call = engine.calls[0]
+    assert call["text"] == text  # unchanged
+    assert call["max_new_tokens"] == 2048 and call["top_k"] == 10 and call["temperature"] == 0.8
+    assert "lang_code" not in call  # the model hears the language in the text
+
+
+def test_higgs_has_no_language_field_and_a_text_limit():
+    engine = FakeTts()
+    c = client("speech", "higgs-tts-3", engine)
+    assert speak(c, lang_code="de").status_code == 400
+    assert speak(c, input="a" * 801).status_code == 400
+    assert engine.calls == []
+
+
+def test_chatterbox_default_repetition_penalty_is_the_engines():
+    engine = FakeTts()
+    speak(client("speech", "chatterbox", engine), ref_audio=b64(wav_bytes()))
+    assert engine.calls[0]["repetition_penalty"] == 1.2
+
+
 def test_chatterbox_takes_language_codes():
     engine = FakeTts()
     r = speak(client("speech", "chatterbox", engine), ref_audio=b64(wav_bytes()), lang_code="de")

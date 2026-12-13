@@ -24,7 +24,7 @@ def test_registry_keys():
         "mlx-lm", "mlx-vlm", "mlx-vlm-dsv4", "mlx-vlm-embedding",
         "mtplx", "omlx", "mlx-audio", "mflux", "mflux2", "mflux-ideogram",
         "krea2", "moss-image", "qwen-image-21", "flux3-klein", "seedvr2", "hat",
-        "mlxgen", "ltx", "bernini", "h3", "seed-vc", "ace-step", "yue2", "auk",
+        "mlxgen", "ltx", "bernini", "h3", "seed-vc", "mlx-audio-higgs", "ace-step", "yue2", "auk",
     }
 
 
